@@ -48,8 +48,9 @@ jobs:
         with:
           emulators: 'true'
 
+      # ubuntu-latest already ships Chromium's system libraries, so --with-deps is not needed.
       - name: Install Playwright Chromium
-        run: npx playwright install --with-deps --only-shell chromium
+        run: npx playwright install --only-shell chromium
 
       - name: Run end-to-end tests against Firebase emulators
         run: npm run test:e2e

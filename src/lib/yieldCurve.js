@@ -2,8 +2,10 @@ import {
   calculateAccruedInterestPer100,
   calculateForwardDaysBetween,
   getCouponDates,
+  getMarketPriceAsOf,
   getMarketYTMFromCurve,
   isCouponTreasury,
+  isSupportedTreasuryType,
   isValidISODate,
   solveYTMFromPrice,
   toDateAtMidnight,
@@ -226,4 +228,18 @@ export const shouldUpdateFredEstimate = (trade, observationDate) => {
   if (!hasCurrentTerms) return !estimatedAt || estimatedAt <= observationDate;
   if (estimatedAt && estimatedAt > observationDate) return false;
   return !estimatedAt || estimatedAt < observationDate;
+};
+
+// Values an open position at its FRED estimate when that is newer than the user's
+// own quote. Returns a copy for display and valuation only: the stored quote is
+// never touched, so turning the option off restores it.
+export const withFredMarketPrice = (trade) => {
+  if (!isSupportedTreasuryType(trade) || trade.status === 'closed' || !hasCurrentFredEstimate(trade)) return trade;
+  const quotedAt = getMarketPriceAsOf(trade);
+  if (quotedAt && quotedAt >= trade.fredEstimatedAt) return trade;
+  return {
+    ...trade,
+    currentMarketPrice: Number(trade.fredEstimatedPrice),
+    priceUpdatedAt: trade.fredEstimatedAt,
+  };
 };

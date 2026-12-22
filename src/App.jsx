@@ -51,6 +51,7 @@ import {
   hasCurrentFredEstimate,
   normalizeYieldCurve,
   shouldUpdateFredEstimate,
+  withFredMarketPrice,
 } from './lib/yieldCurve.js';
 import {
   REMOVED_FIELD,
@@ -122,6 +123,18 @@ if (useFirebaseEmulators) {
   );
 }
 const googleProvider = new GoogleAuthProvider();
+
+const CURVE_REFRESH_INTERVAL_MS = 30 * 60_000;
+// Returning to the app re-reads the curve, but switching back and forth does not.
+const CURVE_REFRESH_MIN_GAP_MS = 10 * 60_000;
+
+const FOLLOW_FRED_KEY = 'treasury-dashboard:follow-fred-price';
+const readFollowFredPrice = () => {
+  try { return window.localStorage.getItem(FOLLOW_FRED_KEY) === 'true'; } catch { return false; }
+};
+const saveFollowFredPrice = (enabled) => {
+  try { window.localStorage.setItem(FOLLOW_FRED_KEY, String(enabled)); } catch { /* applies to this visit only */ }
+};
 
 const MAX_IMPORT_BYTES = 1_000_000;
 const MAX_IMPORT_TRADES = 500;
@@ -214,6 +227,7 @@ export default function App() {
   const [yieldCurve, setYieldCurve] = useState(null);
   const [yieldCurveError, setYieldCurveError] = useState('');
   const [isFetchingCurve, setIsFetchingCurve] = useState(true);
+  const [followFredPrice, setFollowFredPrice] = useState(readFollowFredPrice);
   const [todayObj, setTodayObj] = useState(() => toDateAtMidnight(new Date()));
 
   const defaultForm = { cusip: '', type: 't-note', side: 'buy', tradeDate: formatDateOnly(new Date()), maturityDate: '', faceValue: 1000, cleanPrice: 100, couponRate: 0, commission: 0, couponFrequency: 2, accruedInterestPer100: '' };
@@ -402,6 +416,35 @@ export default function App() {
     return () => { cancelled = true; };
   }, []);
 
+  // The site republishes the curve daily, so an app left open must re-read it.
+  // Background failures stay silent: the curve already on screen is still valid.
+  useEffect(() => {
+    let cancelled = false;
+    let lastAttemptAt = Date.now();
+    const refreshCurve = async () => {
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+      if (Date.now() - lastAttemptAt < CURVE_REFRESH_MIN_GAP_MS) return;
+      lastAttemptAt = Date.now();
+      try {
+        const curve = await fetchYieldCurve({ bypassCache: true });
+        if (cancelled) return;
+        setYieldCurve((previous) => (previous?.observationDate >= curve.observationDate ? previous : curve));
+        setYieldCurveError('');
+      } catch (error) {
+        console.warn('未能在背景更新收益率曲線：', error);
+      }
+    };
+    const timerId = window.setInterval(refreshCurve, CURVE_REFRESH_INTERVAL_MS);
+    document.addEventListener('visibilitychange', refreshCurve);
+    window.addEventListener('online', refreshCurve);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timerId);
+      document.removeEventListener('visibilitychange', refreshCurve);
+      window.removeEventListener('online', refreshCurve);
+    };
+  }, []);
+
   // --- 當 yield curve 載入後，更新獨立的 FRED 理論估值，不覆寫使用者市場價 ---
   const priceUpdatesInFlightRef = useRef(new Set());
   useEffect(() => {
@@ -509,7 +552,11 @@ export default function App() {
     closed: closedTrades,
   } = useMemo(() => partitionTradesByLifecycle(trades, todayObj), [trades, todayObj]);
   const unsupportedTips = useMemo(() => trades.filter(t => t.type === 'tips'), [trades]);
-  const supportedActiveTrades = useMemo(() => activeTrades.filter(isSupportedTreasuryType), [activeTrades]);
+  const applyPriceSource = useCallback((trade) => (followFredPrice ? withFredMarketPrice(trade) : trade), [followFredPrice]);
+  const supportedActiveTrades = useMemo(
+    () => activeTrades.filter(isSupportedTreasuryType).map(applyPriceSource),
+    [activeTrades, applyPriceSource],
+  );
   const supportedMaturedTrades = useMemo(() => maturedTrades.filter(isSupportedTreasuryType), [maturedTrades]);
   const supportedClosedTrades = useMemo(() => closedTrades.filter(isSupportedTreasuryType), [closedTrades]);
   const allCoupons = useMemo(() => trades.filter(isSupportedTreasuryType).flatMap(generateAllCoupons), [trades]);
@@ -1013,7 +1060,7 @@ export default function App() {
               {sortedActiveTrades.map(trade => {
                 const days = calculateDaysBetween(todayObj, trade.maturityDate);
                 const forwardDays = calculateForwardDaysBetween(todayObj, trade.maturityDate);
-                const ytm = getTradeYTM(trade, todayObj);
+                const ytm = getTradeYTM(applyPriceSource(trade), todayObj);
                 const marketYtm = forwardDays && forwardDays > 0 ? getMarketYTMFromCurve(yieldCurve, forwardDays / 365.25) : null;
                 const delta = marketYtm != null && ytm != null ? ytm - marketYtm : null;
                 const tone = days < 30 ? 'critical' : days < 90 ? 'warning' : 'normal';
@@ -1207,6 +1254,19 @@ export default function App() {
           <button id="ledger-tab-coupons" role="tab" aria-selected={ledgerSubTab === 'coupons'} aria-controls="ledger-panel" onClick={() => setLedgerSubTab('coupons')} className={`pb-2.5 px-2 text-xs sm:text-sm font-bold flex items-center border-b-2 whitespace-nowrap transition-colors ${ledgerSubTab === 'coupons' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}><History size={14} className="mr-1.5"/> 收息 ({receivedCoupons.length})</button>
           <button id="ledger-tab-deleted" role="tab" aria-selected={ledgerSubTab === 'deleted'} aria-controls="ledger-panel" onClick={() => setLedgerSubTab('deleted')} className={`pb-2.5 px-2 text-xs sm:text-sm font-bold flex items-center border-b-2 whitespace-nowrap transition-colors ${ledgerSubTab === 'deleted' ? 'border-red-500 text-red-500' : 'border-transparent text-slate-500 hover:text-slate-700'}`}><Trash2 size={14} className="mr-1.5"/> 回收桶 ({deletedTrades.length})</button>
         </div>
+        {ledgerSubTab === 'active' && (
+          <label className="price-source">
+            <input
+              type="checkbox"
+              checked={followFredPrice}
+              onChange={(event) => { setFollowFredPrice(event.target.checked); saveFollowFredPrice(event.target.checked); }}
+            />
+            <span>
+              自動採用 FRED 理論價
+              <small>市值、損益及 YTM 會跟隨較新的 FRED 理論價；你的報價如日期相同或較新則優先。理論價並非可成交報價，關閉後即還原你輸入的價格。</small>
+            </span>
+          </label>
+        )}
         <div id="ledger-panel" role="tabpanel" aria-labelledby={`ledger-tab-${ledgerSubTab}`} className="table-shell">
           {ledgerSubTab === 'coupons' ? (
              <table className="data-table coupon-table w-full text-left text-sm whitespace-nowrap"><thead><tr><th className="p-4">派息日期</th><th className="p-4">CUSIP／類型</th><th className="p-4 text-right">派息金額（美元）</th></tr></thead><tbody>{receivedCoupons.length === 0 ? <tr><td colSpan="3" className="p-8 text-center text-slate-400">尚未有派息紀錄。</td></tr> : [...receivedCoupons].sort((a,b) => b.date - a.date).map(c => (<tr key={c.id}><td data-label="派息日期" className="p-4 font-medium text-slate-700">{c.dateStr}</td><td data-label="CUSIP" className="cell-primary p-4 text-slate-600">{c.cusip}</td><td data-label="金額" className={`p-4 text-right font-bold ${c.amount >= 0 ? 'value-gain' : 'value-loss'}`}>{formatSignedUsd(c.amount)}</td></tr>))}</tbody></table>
@@ -1218,21 +1278,24 @@ export default function App() {
           ) : (
             <table className="data-table holdings-table w-full text-left text-sm whitespace-nowrap">
               <thead>
-                <tr><th className="p-4">CUSIP</th><th className="p-4">方向／類型</th><th className="p-4 text-right">面值</th><th className="p-4 text-right">成本（淨價）</th>{ledgerSubTab === 'active' ? <><th className="p-4 text-right">自訂市場淨價</th><th className="p-4 text-right">FRED 理論淨價</th><th className="p-4 text-right">未實現損益</th></> : <><th className="p-4 text-right">平倉價</th><th className="p-4 text-right text-emerald-600">已實現損益</th></>}<th className="p-4 text-center">操作</th></tr>
+                <tr><th className="p-4">CUSIP</th><th className="p-4">方向／類型</th><th className="p-4 text-right">面值</th><th className="p-4 text-right">成本（淨價）</th>{ledgerSubTab === 'active' ? <><th className="p-4 text-right">{followFredPrice ? '市場淨價' : '自訂市場淨價'}</th><th className="p-4 text-right">FRED 理論淨價</th><th className="p-4 text-right">未實現損益</th></> : <><th className="p-4 text-right">平倉價</th><th className="p-4 text-right text-emerald-600">已實現損益</th></>}<th className="p-4 text-center">操作</th></tr>
               </thead>
               <tbody>
                 {displayedTrades.length === 0 ? <tr><td colSpan="8" className="p-8 text-center text-slate-400">無紀錄。</td></tr> : displayedTrades.map(trade => {
                   const isMaturedBond = isMatured(trade.maturityDate, todayObj) && trade.status !== 'closed';
                   const isUnsupported = !isSupportedTreasuryType(trade);
-                  const pnl = calculateTradePricePnl(trade, todayObj);
+                  // Actions below keep using `trade`; only the figures follow the price source.
+                  const valuedTrade = applyPriceSource(trade);
+                  const isFredPriced = valuedTrade !== trade;
+                  const pnl = calculateTradePricePnl(valuedTrade, todayObj);
                   const faceValue = toFiniteNumber(trade.faceValue);
                   const cleanPrice = toFiniteNumber(trade.cleanPrice);
-                  const marketPrice = toFiniteNumber(trade.currentMarketPrice, cleanPrice);
+                  const marketPrice = toFiniteNumber(valuedTrade.currentMarketPrice, cleanPrice);
                   const fredEstimateIsCurrent = hasCurrentFredEstimate(trade);
                   const fredEstimatedPrice = fredEstimateIsCurrent ? Number(trade.fredEstimatedPrice) : NaN;
-                  const priceAsOf = getMarketPriceAsOf(trade);
-                  const priceAgeDays = getMarketPriceAgeDays(trade, todayObj);
-                  const priceIsStale = isMarketPriceStale(trade, todayObj);
+                  const priceAsOf = getMarketPriceAsOf(valuedTrade);
+                  const priceAgeDays = getMarketPriceAgeDays(valuedTrade, todayObj);
+                  const priceIsStale = isMarketPriceStale(valuedTrade, todayObj);
                   const canAdoptFredPrice = fredEstimateIsCurrent && !isUnsupported
                     && (!priceAsOf || trade.fredEstimatedAt > priceAsOf)
                     && Math.abs(fredEstimatedPrice - marketPrice) >= 0.0005;
@@ -1245,7 +1308,7 @@ export default function App() {
                       <td data-label="類型" className="p-4"><span className={`trade-side ${trade.side === 'sell' ? 'trade-side--sell' : 'trade-side--buy'} px-2 py-0.5 rounded text-[10px] font-bold mr-1`}>{trade.side === 'sell' ? '賣空' : '買入'}</span><span className={`treasury-badge treasury-badge--${trade.type} px-2 py-0.5 rounded text-[10px] font-bold`}>{TREASURY_TYPE_LABELS[trade.type] || trade.type}</span>{isUnsupported && <div className="text-[10px] text-red-600 mt-1 font-bold">暫不支援計算</div>}{isMaturedBond && <div className="text-[10px] text-amber-600 mt-1 font-bold">已到期</div>}{trade.status === 'closed' && <div className="text-[10px] text-slate-500 mt-1">已平倉（{trade.closeDate}）</div>}</td>
                       <td data-label="面值" className="p-4 text-right">${faceValue.toLocaleString()}</td><td data-label="成本淨價" className="p-4 text-right">{cleanPrice.toFixed(3)}</td>
                       {ledgerSubTab === 'active' ? (
-                        <><td data-label="市場淨價" className="p-4 text-right">{editingPriceId === trade.id ? (<div className="flex items-center justify-end"><input aria-label="新市場價格" type="number" step="0.001" className="w-20 border rounded px-1 text-right" value={newPrice} onChange={e=>setNewPrice(e.target.value)}/><button onClick={()=>handleUpdatePrice(trade.id)} className="text-green-600 text-xs ml-1 font-bold">儲存</button></div>) : (<div className="text-right"><button type="button" className="text-blue-600 font-medium flex items-center justify-end ml-auto" onClick={()=>{setEditingPriceId(trade.id); setNewPrice(marketPrice);}}>{marketPrice.toFixed(3)} <Edit2 size={12} className="ml-1 opacity-50"/></button>{isCouponTreasury(trade) && <div className="text-[10px] text-slate-400">應計利息 {accruedInterestPer100.toFixed(3)} · 全價 {dirtyPrice.toFixed(3)}</div>}<div className={`text-[10px] ${priceIsStale ? 'text-amber-600 font-semibold' : 'text-slate-400'}`}>{priceAsOf ? `報價日 ${priceAsOf}${priceAgeDays > 0 ? `（${priceAgeDays} 日前）` : ''}` : '報價日未記錄'}</div></div>)}</td><td data-label="FRED 理論淨價" className="p-4 text-right"><div className="font-medium text-slate-700">{Number.isFinite(fredEstimatedPrice) && fredEstimatedPrice > 0 ? fredEstimatedPrice.toFixed(3) : '--'}</div>{fredEstimateIsCurrent && <div className="text-[10px] text-slate-400">觀察日 {trade.fredEstimatedAt}</div>}{canAdoptFredPrice && <button type="button" onClick={() => handleAdoptFredPrice(trade)} title="以 FRED 理論淨價作為自訂市場淨價，報價日為 FRED 觀察日" className="text-[10px] text-amber-600 font-semibold underline underline-offset-2 mt-0.5">採用為市場價</button>}</td><td data-label="損益" className={`p-4 text-right font-bold ${pnl == null ? 'text-slate-400' : pnl>=0?'value-gain':'value-loss'}`}>{pnl == null ? '--' : formatSignedUsd(pnl)}</td></>
+                        <><td data-label="市場淨價" className="p-4 text-right">{editingPriceId === trade.id ? (<div className="flex items-center justify-end"><input aria-label="新市場價格" type="number" step="0.001" className="w-20 border rounded px-1 text-right" value={newPrice} onChange={e=>setNewPrice(e.target.value)}/><button onClick={()=>handleUpdatePrice(trade.id)} className="text-green-600 text-xs ml-1 font-bold">儲存</button></div>) : (<div className="text-right"><button type="button" className="text-blue-600 font-medium flex items-center justify-end ml-auto" onClick={()=>{setEditingPriceId(trade.id); setNewPrice(marketPrice);}}>{marketPrice.toFixed(3)} <Edit2 size={12} className="ml-1 opacity-50"/></button>{isCouponTreasury(trade) && <div className="text-[10px] text-slate-400">應計利息 {accruedInterestPer100.toFixed(3)} · 全價 {dirtyPrice.toFixed(3)}</div>}<div className={`text-[10px] ${priceIsStale ? 'text-amber-600 font-semibold' : 'text-slate-400'}`}>{priceAsOf ? `${isFredPriced ? 'FRED 自動 · 觀察日' : '報價日'} ${priceAsOf}${priceAgeDays > 0 ? `（${priceAgeDays} 日前）` : ''}` : '報價日未記錄'}</div></div>)}</td><td data-label="FRED 理論淨價" className="p-4 text-right"><div className="font-medium text-slate-700">{Number.isFinite(fredEstimatedPrice) && fredEstimatedPrice > 0 ? fredEstimatedPrice.toFixed(3) : '--'}</div>{fredEstimateIsCurrent && <div className="text-[10px] text-slate-400">觀察日 {trade.fredEstimatedAt}</div>}{canAdoptFredPrice && <button type="button" onClick={() => handleAdoptFredPrice(trade)} title="以 FRED 理論淨價作為自訂市場淨價，報價日為 FRED 觀察日" className="text-[10px] text-amber-600 font-semibold underline underline-offset-2 mt-0.5">採用為市場價</button>}</td><td data-label="損益" className={`p-4 text-right font-bold ${pnl == null ? 'text-slate-400' : pnl>=0?'value-gain':'value-loss'}`}>{pnl == null ? '--' : formatSignedUsd(pnl)}</td></>
                       ) : (
                         <><td data-label="平倉價" className="p-4 text-right font-medium">{trade.status === 'closed' ? closePrice.toFixed(3) : '100.000（面值）'}</td><td data-label="損益" className={`p-4 text-right font-bold ${pnl == null ? 'text-slate-400' : pnl>=0?'value-gain':'value-loss'}`}>{pnl == null ? '--' : formatSignedUsd(pnl)}</td></>
                       )}

@@ -14,6 +14,7 @@ import {
   hasCurrentFredEstimate,
   normalizeYieldCurve,
   shouldUpdateFredEstimate,
+  withFredMarketPrice,
 } from './yieldCurve.js';
 
 const makeCurve = (date = '2026-09-03') => ({
@@ -192,5 +193,40 @@ describe('bootstrapped zero curve', () => {
       - calculateAccruedInterestPer100(lowCoupon, '2026-09-03');
     // The coupon effect is material here: about 0.4 points on this curve.
     expect(parYieldShortcut - zeroCurvePrice).toBeGreaterThan(0.3);
+  });
+});
+
+describe('withFredMarketPrice', () => {
+  const makeTrade = (overrides = {}) => {
+    const trade = {
+      type: 't-note', side: 'buy', status: 'active', tradeDate: '2026-01-05', maturityDate: '2030-01-15',
+      faceValue: 10000, cleanPrice: 99, couponRate: 4, couponFrequency: 2,
+      currentMarketPrice: 98, priceUpdatedAt: '2026-08-01',
+      fredEstimatedPrice: 101.25, fredEstimatedAt: '2026-09-03', ...overrides,
+    };
+    return { fredPricingSignature: getFredPricingSignature(trade), ...trade };
+  };
+
+  it('uses a newer estimate without changing the stored trade', () => {
+    const trade = makeTrade();
+    const before = { ...trade };
+    expect(withFredMarketPrice(trade)).toMatchObject({ currentMarketPrice: 101.25, priceUpdatedAt: '2026-09-03' });
+    expect(trade).toEqual(before);
+  });
+
+  it('replaces a quote whose date is unknown', () => {
+    expect(withFredMarketPrice(makeTrade({ priceUpdatedAt: undefined })).currentMarketPrice).toBe(101.25);
+  });
+
+  it.each([
+    ['a same-day user quote', { priceUpdatedAt: '2026-09-03' }],
+    ['a newer user quote', { priceUpdatedAt: '2026-09-04' }],
+    ['a closed trade', { status: 'closed' }],
+    ['a TIPS position', { type: 'tips' }],
+    ['a missing estimate', { fredEstimatedPrice: undefined }],
+    ['an estimate for other terms', { fredPricingSignature: 'outdated' }],
+  ])('keeps the stored price for %s', (_, overrides) => {
+    const trade = makeTrade(overrides);
+    expect(withFredMarketPrice(trade)).toBe(trade);
   });
 });

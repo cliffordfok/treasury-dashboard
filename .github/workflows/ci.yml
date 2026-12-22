@@ -7,33 +7,23 @@ on:
 permissions:
   contents: read
 
+# 同一 PR 有新 commit 時，取消已過時的檢查。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
+      - name: Setup project
+        uses: ./.github/actions/setup
         with:
-          node-version: 22
-          cache: npm
-
-      - name: Setup Java for Firestore Emulator
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      - name: Cache Firebase emulators
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/firebase/emulators
-          key: firebase-emulators-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-      - name: Install dependencies
-        run: npm ci
+          emulators: 'true'
 
       - name: Run checks
         run: npm run check
@@ -48,33 +38,19 @@ jobs:
 
   e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
+      - name: Setup project
+        uses: ./.github/actions/setup
         with:
-          node-version: 22
-          cache: npm
+          emulators: 'true'
 
-      - name: Setup Java for Firebase emulators
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      - name: Cache Firebase emulators
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/firebase/emulators
-          key: firebase-emulators-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-      - name: Install dependencies
-        run: npm ci
-
+      # ubuntu-latest already ships Chromium's system libraries, so --with-deps is not needed.
       - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --only-shell chromium
 
       - name: Run end-to-end tests against Firebase emulators
         run: npm run test:e2e

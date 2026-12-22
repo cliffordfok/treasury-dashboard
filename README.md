@@ -64,6 +64,12 @@ npm run build
 npm run check
 ```
 
+如要每次 `git push` 前自動執行單元測試，在每個 clone 啟用一次 Git hook：
+
+```bash
+git config --local core.hooksPath .githooks
+```
+
 回歸測試涵蓋 ISO 日期解析、夏令時間日數、到期日結算、月末派息時間表、應計利息、全價損益、到期現金流、FRED 曲線完整性、理論估值日期防倒退、按報價日計算 YTM、賣空倉位的組合收益、匯入時拒絕缺少平倉資料或無效文件 ID、Firestore 錯誤訊息、可復原刪除及 TIPS 防護。頁面跨午夜時會自動更新估值日，無需重新載入。
 
 `npm run test:e2e` 會啟動 Firebase Auth／Firestore Emulator 及 Vite 開發伺服器，以 Playwright 在 Chromium 實際操作應用程式：匯入、舊報價提示、採用 FRED 價、手動改價、匯出、編輯已平倉交易、收益率曲線提示、離線開啟、離線修改後同步、只寫入改動欄位及登出清除快取。首次執行前需要 `npx playwright install chromium`；已安裝 Chromium 的環境可設定 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指向其執行檔。CI 會在每個 Pull Request 執行同一套測試。
@@ -93,7 +99,7 @@ Production Build 設定 `VITE_FIREBASE_APPCHECK_SITE_KEY` 後，會在 Auth／Fi
 
 ## 部署
 
-合併至 `main`、手動觸發或平日 UTC 22:00 排程時，GitHub Actions 會先取得完整 FRED 曲線，再執行 Lint、測試及建置，最後把同一個 artifact 部署至 GitHub Pages。FRED 擷取、資料完整性檢查、測試或 Build 任一步失敗，都不會執行部署。排程只改變 Pages artifact，不會改動受保護的 `main`。
+合併至 `main`、手動觸發或平日 UTC 22:37 排程時（GitHub 可能延遲數小時才開始），GitHub Actions 會先取得完整 FRED 曲線，再執行 Lint、測試及建置，最後把同一個 artifact 部署至 GitHub Pages。FRED 擷取、資料完整性檢查、測試或 Build 任一步失敗，都不會執行部署。排程只改變 Pages artifact，不會改動受保護的 `main`。
 
 部署需要以下 Repository Secrets：
 

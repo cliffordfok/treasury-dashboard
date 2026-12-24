@@ -2,6 +2,7 @@ import {
   calculateAccruedInterestPer100,
   calculateActiveUnrealizedPnl,
   calculateClosedTradePricePnl,
+  calculateForwardDaysBetween,
   calculateMaturedTradePricePnl,
   getDirtyPrice,
   getTradeYTM,
@@ -9,6 +10,17 @@ import {
 } from './treasuryMath.js';
 
 const getPositionSign = (trade) => (trade.side === 'sell' ? -1 : 1);
+
+// Interest a position earns in a year at its current rate. A T-Bill has no coupon:
+// its interest is the discount to face value, spread over the days it is held.
+const getAnnualInterest = (trade) => {
+  const faceValue = Number(trade.faceValue) || 0;
+  if (isCouponTreasury(trade)) return faceValue * ((Number(trade.couponRate) || 0) / 100);
+  const purchasePrice = Number(trade.cleanPrice);
+  const days = calculateForwardDaysBetween(trade.tradeDate, trade.maturityDate);
+  if (trade.type !== 't-bill' || !(purchasePrice > 0) || !(days > 0)) return 0;
+  return faceValue * ((100 - purchasePrice) / 100) * (365 / days);
+};
 
 export const calculatePortfolioMetrics = ({
   activeTrades = [],
@@ -20,7 +32,7 @@ export const calculatePortfolioMetrics = ({
   let totalMarketValue = 0;
   let totalAccruedInterest = 0;
   let totalUnrealizedPnL = 0;
-  let annualCouponIncome = 0;
+  let annualInterest = 0;
   let signedYieldExposure = 0;
   let grossYieldExposure = 0;
 
@@ -38,9 +50,7 @@ export const calculatePortfolioMetrics = ({
     totalMarketValue += ((cleanPrice * faceValue) / 100) * sign;
     totalAccruedInterest += ((accruedInterestPer100 * faceValue) / 100) * sign;
     totalUnrealizedPnL += calculateActiveUnrealizedPnl(trade, valuationDate) ?? 0;
-    if (isCouponTreasury(trade) && trade.couponRate) {
-      annualCouponIncome += faceValue * (Number(trade.couponRate) / 100) * sign;
-    }
+    annualInterest += getAnnualInterest(trade) * sign;
 
     const ytm = getTradeYTM(trade, valuationDate);
     const dirtyPrice = getDirtyPrice(cleanPrice, accruedInterestPer100);
@@ -59,6 +69,6 @@ export const calculatePortfolioMetrics = ({
     totalUnrealizedPnL,
     totalRealizedPnL,
     totalWeightYTM: grossYieldExposure > 0 ? signedYieldExposure / grossYieldExposure : null,
-    monthlyAvgIncome: annualCouponIncome / 12,
+    monthlyAvgIncome: annualInterest / 12,
   };
 };

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState, useMemo, useEffect, useRef, useCallback } from 'react';
-import { Plus, Trash2, Edit2, TrendingUp, Activity, Calendar, Loader2, AlertCircle, Archive, Wallet, Clock, LogOut, History, Landmark, Download, Upload, RefreshCw, Calculator, RotateCcw, WifiOff, X } from 'lucide-react';
+import { Plus, Trash2, Edit2, TrendingUp, Loader2, AlertCircle, LogOut, History, Download, Upload, RefreshCw, Calculator, RotateCcw, WifiOff, X } from 'lucide-react';
 import { initializeApp } from 'firebase/app';
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithCredential, signOut, onAuthStateChanged, connectAuthEmulator } from 'firebase/auth';
@@ -63,7 +63,7 @@ import {
   partitionTradesByLifecycle,
   restoreDeletedTrade,
 } from './lib/tradeLifecycle.js';
-import CouponCalendar from './components/CouponCalendar.jsx';
+import MonthlyColumns from './components/MonthlyColumns.jsx';
 import {
   buildSecuritiesIndex,
   isValidCusip,
@@ -135,6 +135,9 @@ const readFollowFredPrice = () => {
 const saveFollowFredPrice = (enabled) => {
   try { window.localStorage.setItem(FOLLOW_FRED_KEY, String(enabled)); } catch { /* applies to this visit only */ }
 };
+
+// Months listed before the reader asks for the rest.
+const CASH_FLOW_PREVIEW_MONTHS = 6;
 
 const MAX_IMPORT_BYTES = 1_000_000;
 const MAX_IMPORT_TRADES = 500;
@@ -236,6 +239,7 @@ export default function App() {
   const [ytmForm, setYtmForm] = useState(defaultYtmForm);
   const [closeData, setCloseData] = useState({ closeDate: formatDateOnly(new Date()), closePrice: '', closeCommission: 0, closeAccruedInterestPer100: '' });
   const [selectedBenchmark, setSelectedBenchmark] = useState('UST10Y');
+  const [showAllCashFlow, setShowAllCashFlow] = useState(false);
   const [importAuditLog, setImportAuditLog] = useState([]);
 
   // Every way out of the form must also end the edit; otherwise the next new
@@ -876,19 +880,20 @@ export default function App() {
   };
 
   // --- 登入畫面 UI ---
-  if (authLoading) return <div className="app-loading min-h-screen flex items-center justify-center"><Loader2 className="animate-spin" size={42}/></div>;
+  if (authLoading) return <div className="app-loading"><Loader2 className="animate-spin" size={42}/></div>;
 
   if (!user) {
     return (
-      <div className="auth-screen min-h-screen flex flex-col items-center justify-center p-4">
-        <div className="auth-card p-8 rounded-2xl max-w-md w-full text-center">
-          <div className="brand-mark w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-6">
-            <Landmark size={32} className="text-white" />
-          </div>
-          <h1 className="auth-title text-2xl font-bold mb-2">美國國債帳本</h1>
-          <p className="text-slate-500 mb-8 text-sm">請登入以管理你的專屬債券帳本，數據將安全同步至雲端，隨時隨地查閱。</p>
-          <button onClick={handleGoogleLogin} className="google-signin w-full font-medium py-3 px-4 rounded-xl flex items-center justify-center">
-            <svg className="w-5 h-5 mr-3" viewBox="0 0 24 24">
+      <div className="auth-screen">
+        <svg className="auth-curve" viewBox="0 0 1200 500" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 500V430C150 330 260 270 420 225S760 130 900 105s200-25 300-25v420z" />
+          <path d="M0 430C150 330 260 270 420 225S760 130 900 105s200-25 300-25" />
+        </svg>
+        <div className="auth-card">
+          <h1>美國國債帳本</h1>
+          <p>記錄持倉，追蹤派息及到期本金。登入後，帳本會安全同步至雲端。</p>
+          <button onClick={handleGoogleLogin} className="google-signin">
+            <svg width="20" height="20" viewBox="0 0 24 24">
               <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
               <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
               <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
@@ -902,7 +907,7 @@ export default function App() {
   }
 
   // --- 主畫面 UI ---
-  if (!isDbReady) return <div className="app-loading min-h-screen flex items-center justify-center"><Loader2 className="animate-spin" size={42}/></div>;
+  if (!isDbReady) return <div className="app-loading"><Loader2 className="animate-spin" size={42}/></div>;
 
   const renderDashboard = () => {
     const year = todayObj.getFullYear();
@@ -917,75 +922,131 @@ export default function App() {
     };
     const valueTone = (value) => (value >= 0 ? 'value-gain' : 'value-loss');
 
+    const forecastColumns = cashFlow.calendar.map(({ month, coupon, principal }, index) => {
+      const [columnYear, columnMonth] = month.split('-').map(Number);
+      return {
+        key: month,
+        month: `${columnMonth}月`,
+        note: index === 0 || columnMonth === 1 ? columnYear : '',
+        value: coupon,
+        principal,
+        description: `${columnYear}年${columnMonth}月：派息 ${formatSignedUsd(coupon)}，到期本金 ${formatSignedUsd(principal)}`,
+      };
+    });
+    const yearColumns = couponCalendar.map((value, month) => {
+      const current = todayObj.getMonth();
+      const tone = month > current ? 'expected' : month === current ? 'current' : '';
+      const status = { expected: '預計', current: '本月' }[tone] ?? '已收';
+      return { key: month, month: `${month + 1}月`, value, tone, description: `${month + 1}月：${value === 0 ? '沒有派息' : formatSignedUsd(value)}（${status}）` };
+    });
+    const visibleMonths = showAllCashFlow ? cashFlow.months : cashFlow.months.slice(0, CASH_FLOW_PREVIEW_MONTHS);
+    const hiddenMonths = cashFlow.months.length - CASH_FLOW_PREVIEW_MONTHS;
+
     return (
-      <div className="dashboard-view space-y-4 sm:space-y-5">
-        <section className="summary-grid" aria-label="組合摘要">
-          <div className="hero-card rounded-2xl">
-            <p className="hero-kicker">美債組合市值（全價）</p>
-            <p className="hero-value">${formatUsd(portfolioMetrics.totalFullMarketValue)}</p>
-            <p className="hero-detail">淨價 ${formatUsd(portfolioMetrics.totalMarketValue)} · 應計利息 ${formatUsd(portfolioMetrics.totalAccruedInterest)} · {supportedActiveTrades.length} 筆活躍持倉</p>
-            <dl className="hero-figures">
-              <div>
-                <dt>未實現盈虧</dt>
-                <dd className={valueTone(portfolioMetrics.totalUnrealizedPnL)}>{formatSignedUsd(portfolioMetrics.totalUnrealizedPnL)}</dd>
-              </div>
-              <div>
-                <dt>累計已實現利潤</dt>
-                <dd className={valueTone(portfolioMetrics.totalRealizedPnL)}>{formatSignedUsd(portfolioMetrics.totalRealizedPnL)}</dd>
-                <dd className="hero-figure-note">包括平倉、到期結算及已收派息</dd>
-              </div>
-            </dl>
-          </div>
-          <div className="summary-side">
-            <div className="stat-card">
-              <p className="stat-label" title="按全價市值加權；賣空倉位以負收益計入">美債加權平均 YTM</p>
-              <p className="stat-value">{portfolioMetrics.totalWeightYTM == null ? '--' : `${portfolioMetrics.totalWeightYTM.toFixed(2)}%`}</p>
-              <div className="benchmark-row">
-                <label htmlFor="benchmark-select" className="sr-only">對比基準</label>
-                <select id="benchmark-select" value={selectedBenchmark} onChange={(e) => setSelectedBenchmark(e.target.value)} className="compact-select">
-                  <option value="UST10Y">對比 UST 10 年</option>
-                  <option value="SGOV">對比 SGOV（約 3 個月）</option>
-                  <option value="SHY">對比 SHY（約 2 年）</option>
-                  <option value="IEF">對比 IEF（約 7 年）</option>
-                  <option value="TLT">對比 TLT（約 20 年）</option>
-                </select>
-                <p className="stat-detail">
-                  <span className="whitespace-nowrap">基準 {benchmarkMetrics.benchmarkYield == null ? '--' : `${benchmarkMetrics.benchmarkYield.toFixed(2)}%`}</span>
-                  {' · '}
-                  <span className="whitespace-nowrap">利差 <span className={benchmarkMetrics.spread == null ? '' : valueTone(benchmarkMetrics.spread)}>
-                    {benchmarkMetrics.spread == null ? '--' : `${benchmarkMetrics.spread >= 0 ? '+' : '−'}${Math.abs(benchmarkMetrics.spread).toFixed(2)}%`}
-                  </span></span>
-                </p>
-              </div>
+      <div className="dashboard-view">
+        <section className="hero" aria-label="組合摘要">
+          <div className="app-container hero-grid">
+            <div className="hero-total">
+              <p className="hero-label">美債組合市值（全價）</p>
+              <p className="hero-value">${formatUsd(portfolioMetrics.totalFullMarketValue)}</p>
+              <p className="hero-detail">淨價 ${formatUsd(portfolioMetrics.totalMarketValue)} · 應計利息 ${formatUsd(portfolioMetrics.totalAccruedInterest)} · {supportedActiveTrades.length} 筆活躍持倉</p>
+              <dl className="hero-figures">
+                <div>
+                  <dt>未實現盈虧</dt>
+                  <dd>{formatSignedUsd(portfolioMetrics.totalUnrealizedPnL)}</dd>
+                </div>
+                <div>
+                  <dt>累計已實現利潤</dt>
+                  <dd>{formatSignedUsd(portfolioMetrics.totalRealizedPnL)}</dd>
+                  <dd className="hero-note">包括平倉、到期結算及已收派息</dd>
+                </div>
+                <div>
+                  <dt title="按全價市值加權；賣空倉位以負收益計入">加權平均 YTM</dt>
+                  <dd>{portfolioMetrics.totalWeightYTM == null ? '--' : `${portfolioMetrics.totalWeightYTM.toFixed(2)}%`}</dd>
+                  <dd className="hero-note benchmark-row">
+                    <label htmlFor="benchmark-select" className="sr-only">對比基準</label>
+                    <select id="benchmark-select" value={selectedBenchmark} onChange={(e) => setSelectedBenchmark(e.target.value)}>
+                      <option value="UST10Y">對比 UST 10 年</option>
+                      <option value="SGOV">對比 SGOV（約 3 個月）</option>
+                      <option value="SHY">對比 SHY（約 2 年）</option>
+                      <option value="IEF">對比 IEF（約 7 年）</option>
+                      <option value="TLT">對比 TLT（約 20 年）</option>
+                    </select>
+                    <span>基準 {benchmarkMetrics.benchmarkYield == null ? '--' : `${benchmarkMetrics.benchmarkYield.toFixed(2)}%`}，利差 {benchmarkMetrics.spread == null ? '--' : `${benchmarkMetrics.spread >= 0 ? '+' : '−'}${Math.abs(benchmarkMetrics.spread).toFixed(2)}%`}</span>
+                  </dd>
+                </div>
+                <div>
+                  <dt>平均每月利息</dt>
+                  <dd>${formatUsd(portfolioMetrics.monthlyAvgIncome)}</dd>
+                  <dd className="hero-note">按活躍持倉票息年化後平均</dd>
+                </div>
+              </dl>
             </div>
-            <div className="stat-card">
-              <p className="stat-label">平均每月利息</p>
-              <p className="stat-value">${formatUsd(portfolioMetrics.monthlyAvgIncome)}</p>
-              <p className="stat-detail">按活躍持倉票息年化後平均</p>
-            </div>
+            <figure className="hero-forecast">
+              <figcaption>
+                <span>未來 {CASH_FLOW_MONTHS} 個月派息</span>
+                <strong>{formatSignedUsd(cashFlow.couponTotal)}</strong>
+              </figcaption>
+              <MonthlyColumns items={forecastColumns} height={224} label="每月派息及到期本金" />
+              {cashFlow.principalTotal !== 0 && <p className="hero-principal"><span className="principal-key" aria-hidden="true" />到期本金合計 {formatSignedUsd(cashFlow.principalTotal)}</p>}
+            </figure>
           </div>
         </section>
 
-        <section className="glass-panel chart-panel rounded-xl" aria-labelledby="yield-curve-title">
+        <div className="app-container dashboard-sections">
+        <section className="panel" aria-labelledby="cash-flow-title">
           <div className="panel-heading">
-            <div className="min-w-0">
-              <h3 id="yield-curve-title"><TrendingUp size={18} /> 美債收益率曲線</h3>
-              <p className="panel-subtitle">
-                {yieldCurve?.observationDate ? `FRED 觀察日 ${yieldCurve.observationDate}` : 'FRED 收益率曲線'}
-                {yieldCurveChartData?.spread2s10s != null && ` · 10Y–2Y ${yieldCurveChartData.spread2s10s >= 0 ? '+' : '−'}${Math.abs(yieldCurveChartData.spread2s10s).toFixed(2)}%`}
-              </p>
-            </div>
-            <div className="panel-actions">
-              <ul className="chart-legend" aria-label="圖例">
-                <li><span className="legend-line" aria-hidden="true" />收益率曲線</li>
-                <li><span className="legend-dot legend-dot--buy" aria-hidden="true" />買入持倉</li>
-                <li><span className="legend-dot legend-dot--sell" aria-hidden="true" />賣空持倉</li>
-              </ul>
-              <button type="button" onClick={handleRefreshCurve} disabled={isFetchingCurve} title="重新讀取市場收益率" aria-label="重新讀取市場收益率" className="icon-button icon-button--small">
-                {isFetchingCurve ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />}
-              </button>
+            <div>
+              <h2 id="cash-flow-title">未來 {CASH_FLOW_MONTHS} 個月現金流</h2>
+              <p className="panel-subtitle">{cashFlow.count > 0 && `共 ${cashFlow.count} 筆，合計 ${formatSignedUsd(cashFlow.total)}。`}遇週末或假期，實際付款會順延至下一個工作日。</p>
             </div>
           </div>
+          {cashFlow.count === 0 ? <p className="empty-note">未來 {CASH_FLOW_MONTHS} 個月暫無派息或到期本金。</p> : (
+            <>
+              <div className="cash-flow-months">
+                {visibleMonths.map(({ month, total, events }) => (
+                  <section key={month}>
+                    <h3><span>{month.slice(0, 4)}年{Number(month.slice(5))}月</span><span>{formatSignedUsd(total)}</span></h3>
+                    <ul>
+                      {events.map((event) => (
+                        <li key={event.id} className={`is-${event.kind}`}>
+                          <span className="event-date">{Number(event.dateStr.slice(8))}日</span>
+                          <span className="event-name">{event.cusip} <small>{event.kind === 'principal' ? '到期本金' : '派息'}</small></span>
+                          <strong className={event.amount < 0 ? 'value-loss' : undefined}>{formatSignedUsd(event.amount)}</strong>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                ))}
+              </div>
+              {hiddenMonths > 0 && (
+                <button type="button" className="secondary-button show-more" aria-expanded={showAllCashFlow} onClick={() => setShowAllCashFlow((shown) => !shown)}>
+                  {showAllCashFlow ? '收起' : `顯示其餘 ${hiddenMonths} 個月份`}
+                </button>
+              )}
+            </>
+          )}
+        </section>
+
+        <div className="market-grid">
+          <section className="panel" aria-labelledby="yield-curve-title">
+            <div className="panel-heading">
+              <div>
+                <h2 id="yield-curve-title">美債收益率曲線</h2>
+                <p className="panel-subtitle">
+                  {yieldCurve?.observationDate ? `FRED 觀察日 ${yieldCurve.observationDate}` : 'FRED 收益率曲線'}
+                  {yieldCurveChartData?.spread2s10s != null && ` · 10Y–2Y ${yieldCurveChartData.spread2s10s >= 0 ? '+' : '−'}${Math.abs(yieldCurveChartData.spread2s10s).toFixed(2)}%`}
+                </p>
+              </div>
+              <button type="button" onClick={handleRefreshCurve} disabled={isFetchingCurve} title="重新讀取市場收益率" aria-label="重新讀取市場收益率" className="icon-button">
+                {isFetchingCurve ? <Loader2 size={18} className="animate-spin" /> : <RefreshCw size={18} />}
+              </button>
+            </div>
+            <ul className="chart-legend" aria-label="圖例">
+              <li><span className="legend-line" aria-hidden="true" />收益率曲線</li>
+              <li><span className="legend-dot legend-dot--buy" aria-hidden="true" />買入持倉</li>
+              <li><span className="legend-dot legend-dot--sell" aria-hidden="true" />賣空持倉</li>
+            </ul>
           {yieldCurveError && <p className="inline-error" role="alert"><AlertCircle size={14} />{yieldCurveError}</p>}
           {yieldCurveChartData ? (
             <div className="yield-chart" aria-label="美債收益率曲線圖；移動滑鼠或觸控曲線可查看年期、收益率及附近持倉">
@@ -996,62 +1057,31 @@ export default function App() {
           ) : (
             <div className="chart-placeholder" role="status">{isFetchingCurve ? '正在載入收益率曲線…' : '暫時未有收益率曲線資料。'}</div>
           )}
-        </section>
+          </section>
 
-        <section className="income-grid">
-          <div className="glass-panel rounded-xl" aria-labelledby="coupon-calendar-title">
+          <section className="panel" aria-labelledby="coupon-calendar-title">
             <div className="panel-heading">
-              <div className="min-w-0">
-                <h3 id="coupon-calendar-title"><Calendar size={18} /> {year} 年度派息</h3>
-                <p className="panel-subtitle">全年 ${formatUsd(couponCalendar.reduce((sum, value) => sum + value, 0))} · 已收 ${formatUsd(receivedThisYear)} · 尚餘 ${formatUsd(upcomingThisYear)}</p>
+              <div>
+                <h2 id="coupon-calendar-title">{year} 年派息</h2>
+                <p className="panel-subtitle">全年 ${formatUsd(couponCalendar.reduce((sum, value) => sum + value, 0))}</p>
               </div>
-              <ul className="chart-legend" aria-label="圖例">
-                <li><span className="legend-swatch" aria-hidden="true" />已收／本月</li>
-                <li><span className="legend-swatch legend-swatch--expected" aria-hidden="true" />預計</li>
-              </ul>
             </div>
-            <CouponCalendar monthlyTotals={couponCalendar} currentMonth={todayObj.getMonth()} />
-          </div>
-          <div className="glass-panel rounded-xl" role="region" aria-labelledby="cash-flow-title">
-            <div className="panel-heading">
-              <div className="min-w-0">
-                <h3 id="cash-flow-title"><Wallet size={18} /> 未來 {CASH_FLOW_MONTHS} 個月現金流</h3>
-                <p className="panel-subtitle">遇週末或假期，實際付款會順延至下一個工作日。</p>
-              </div>
-              {cashFlow.count > 0 && <span className="panel-count">{cashFlow.count} 筆</span>}
-            </div>
-            {cashFlow.count === 0 ? <p className="empty-note">未來 {CASH_FLOW_MONTHS} 個月暫無派息或到期本金。</p> : (
-              <>
-                <dl className="cash-flow-summary">
-                  <div><dt>派息</dt><dd>{formatSignedUsd(cashFlow.couponTotal)}</dd></div>
-                  <div><dt>到期本金</dt><dd>{formatSignedUsd(cashFlow.principalTotal)}</dd></div>
-                  <div><dt>合計</dt><dd>{formatSignedUsd(cashFlow.total)}</dd></div>
-                </dl>
-                <div className="cash-flow-months" role="group" aria-label="每月現金流明細" tabIndex={0}>
-                  {cashFlow.months.map(({ month, total, events }) => (
-                    <section key={month}>
-                      <h4><span>{month.slice(0, 4)}年{Number(month.slice(5))}月</span><span>{formatSignedUsd(total)}</span></h4>
-                      <ul className="coupon-list">
-                        {events.map((event) => (
-                          <li key={event.id}>
-                            <span className="coupon-date">{event.dateStr.slice(5).replace('-', '/')}</span>
-                            <span className="coupon-cusip">{event.cusip}<small>{event.kind === 'principal' ? '到期本金' : '派息'}</small></span>
-                            <strong className={valueTone(event.amount)}>{formatSignedUsd(event.amount)}</strong>
-                          </li>
-                        ))}
-                      </ul>
-                    </section>
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
-        </section>
+            <ul className="chart-legend" aria-label="圖例">
+              <li><span className="legend-swatch" aria-hidden="true" />已收／本月</li>
+              <li><span className="legend-swatch legend-swatch--expected" aria-hidden="true" />預計</li>
+            </ul>
+            <MonthlyColumns items={yearColumns} height={190} label={`${year} 年每月派息`} />
+            <dl className="year-totals">
+              <div><dt>已收</dt><dd>${formatUsd(receivedThisYear)}</dd></div>
+              <div><dt>尚餘</dt><dd>${formatUsd(upcomingThisYear)}</dd></div>
+            </dl>
+          </section>
+        </div>
 
-        <section className="glass-panel rounded-xl" aria-labelledby="maturity-title">
+        <section className="panel" aria-labelledby="maturity-title">
           <div className="panel-heading">
             <div className="min-w-0">
-              <h3 id="maturity-title"><Clock size={18} /> 持倉到期概覽</h3>
+              <h2 id="maturity-title">持倉到期概覽</h2>
               <p className="panel-subtitle">現價 YTM 以自訂市場淨價加應計利息，按該價格的報價日計算；曲線 YTM 為 FRED 曲線於相同剩餘年期的插值。</p>
             </div>
           </div>
@@ -1091,9 +1121,9 @@ export default function App() {
         </section>
 
         {importAuditLog.length > 0 && (
-          <section className="glass-panel rounded-xl" aria-labelledby="import-audit-title">
+          <section className="panel" aria-labelledby="import-audit-title">
             <div className="panel-heading">
-              <h3 id="import-audit-title"><History size={18} /> 匯入稽核記錄</h3>
+              <h2 id="import-audit-title">匯入稽核記錄</h2>
             </div>
             <ul className="audit-list">
               {importAuditLog.map(log => (
@@ -1106,6 +1136,7 @@ export default function App() {
             </ul>
           </section>
         )}
+        </div>
       </div>
     );
   };
@@ -1115,26 +1146,26 @@ export default function App() {
     const pct = (value) => value == null || !Number.isFinite(value) ? '--' : `${value.toFixed(3)}%`;
 
     return (
-      <div className="calculator-view space-y-4 sm:space-y-6">
-        <div className="glass-panel calculator-panel rounded-xl overflow-hidden">
-          <div className="panel-heading p-4 sm:p-5 flex flex-wrap justify-between items-center gap-3">
+      <div className="calculator-view app-container">
+        <div className="calculator-panel">
+          <div className="panel-heading">
             <div>
-              <h3 className="text-base sm:text-lg font-bold text-slate-800 flex items-center gap-2"><Calculator size={18} className="text-blue-600"/> 買入前 YTM 試算器</h3>
-              <p className="text-xs text-slate-500 mt-1">買入美債前，估算未計及已計入手續費後的到期收益率。</p>
+              <h2>買入前 YTM 試算器</h2>
+              <p className="panel-subtitle">買入美債前，估算未計及已計入手續費後的到期收益率。</p>
             </div>
-            <button onClick={() => setYtmForm(defaultYtmForm)} className="text-xs sm:text-sm bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-2 rounded-lg font-semibold transition-colors">重設</button>
+            <button onClick={() => setYtmForm(defaultYtmForm)} className="secondary-button">重設</button>
           </div>
 
-          <div className="p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-[1fr_1.1fr] gap-5">
-            <div className="grid grid-cols-2 gap-3 content-start">
-              <div className="col-span-2">
-                <label htmlFor="ytm-cusip" className="block text-xs font-medium text-slate-500 mb-1">CUSIP（可選，自動帶入條款）</label>
-                <input id="ytm-cusip" value={ytmForm.cusip || ''} onChange={(e) => setYtmForm(prev => withCusipTerms('ytm', { ...prev, cusip: e.target.value }))} placeholder="例如 91282CXXX" autoComplete="off" className="w-full p-2 border rounded-lg text-sm" />
+          <div className="calculator-grid">
+            <div className="field-grid">
+              <div className="field-wide">
+                <label htmlFor="ytm-cusip" className="field-label">CUSIP（可選，自動帶入條款）</label>
+                <input id="ytm-cusip" value={ytmForm.cusip || ''} onChange={(e) => setYtmForm(prev => withCusipTerms('ytm', { ...prev, cusip: e.target.value }))} placeholder="例如 91282CXXX" autoComplete="off" />
                 {renderCusipHint({ ...ytmForm, cusip: ytmForm.cusip || '' }, (terms) => setYtmForm(prev => ({ ...prev, ...terms })))}
               </div>
               <div>
-                <label htmlFor="ytm-type" className="block text-xs font-medium text-slate-500 mb-1">債券類型</label>
-                <select id="ytm-type" value={ytmForm.type} onChange={(e) => setYtmForm(prev => ({ ...prev, type: e.target.value, accruedInterestPer100: e.target.value === 't-bill' ? '' : prev.accruedInterestPer100 }))} className="w-full p-2 border rounded-lg text-sm bg-white">
+                <label htmlFor="ytm-type" className="field-label">債券類型</label>
+                <select id="ytm-type" value={ytmForm.type} onChange={(e) => setYtmForm(prev => ({ ...prev, type: e.target.value, accruedInterestPer100: e.target.value === 't-bill' ? '' : prev.accruedInterestPer100 }))}>
                   <option value="t-bill">短期國庫券（T-Bill）</option>
                   <option value="t-note">中期國庫券（T-Note）</option>
                   <option value="t-bond">長期國庫券（T-Bond）</option>
@@ -1142,50 +1173,50 @@ export default function App() {
                 </select>
               </div>
               <div>
-                <label htmlFor="ytm-face-value" className="block text-xs font-medium text-slate-500 mb-1">面值</label>
-                <input id="ytm-face-value" type="number" min="1" step="100" value={ytmForm.faceValue} onChange={(e) => update('faceValue', e.target.value)} className="w-full p-2 border rounded-lg text-sm" />
+                <label htmlFor="ytm-face-value" className="field-label">面值</label>
+                <input id="ytm-face-value" type="number" min="1" step="100" value={ytmForm.faceValue} onChange={(e) => update('faceValue', e.target.value)} />
               </div>
               <div>
-                <label htmlFor="ytm-trade-date" className="block text-xs font-medium text-slate-500 mb-1">交收日期</label>
-                <input id="ytm-trade-date" type="date" value={ytmForm.tradeDate} onChange={(e) => update('tradeDate', e.target.value)} className="w-full p-2 border rounded-lg text-sm" />
+                <label htmlFor="ytm-trade-date" className="field-label">交收日期</label>
+                <input id="ytm-trade-date" type="date" value={ytmForm.tradeDate} onChange={(e) => update('tradeDate', e.target.value)} />
               </div>
               <div>
-                <label htmlFor="ytm-maturity-date" className="block text-xs font-medium text-slate-500 mb-1">到期日</label>
-                <input id="ytm-maturity-date" type="date" value={ytmForm.maturityDate} onChange={(e) => update('maturityDate', e.target.value)} className="w-full p-2 border rounded-lg text-sm" />
+                <label htmlFor="ytm-maturity-date" className="field-label">到期日</label>
+                <input id="ytm-maturity-date" type="date" value={ytmForm.maturityDate} onChange={(e) => update('maturityDate', e.target.value)} />
               </div>
               <div>
-                <label htmlFor="ytm-clean-price" className="block text-xs font-medium text-slate-500 mb-1">市場報價（潔淨價格）</label>
-                <input id="ytm-clean-price" type="number" min="0.001" step="0.001" value={ytmForm.cleanPrice} onChange={(e) => update('cleanPrice', e.target.value)} className="w-full p-2 border rounded-lg text-sm" />
+                <label htmlFor="ytm-clean-price" className="field-label">市場報價（潔淨價格）</label>
+                <input id="ytm-clean-price" type="number" min="0.001" step="0.001" value={ytmForm.cleanPrice} onChange={(e) => update('cleanPrice', e.target.value)} />
               </div>
               <div>
-                <label htmlFor="ytm-commission" className="block text-xs font-medium text-slate-500 mb-1">手續費</label>
-                <input id="ytm-commission" type="number" min="0" step="0.01" value={ytmForm.commission} onChange={(e) => update('commission', e.target.value)} className="w-full p-2 border rounded-lg text-sm" />
+                <label htmlFor="ytm-commission" className="field-label">手續費</label>
+                <input id="ytm-commission" type="number" min="0" step="0.01" value={ytmForm.commission} onChange={(e) => update('commission', e.target.value)} />
               </div>
               {ytmForm.type !== 't-bill' && (
                 <>
                   <div>
-                    <label htmlFor="ytm-coupon-rate" className="block text-xs font-medium text-slate-500 mb-1">票息率 (%)</label>
-                    <input id="ytm-coupon-rate" type="number" min="0" step="0.125" value={ytmForm.couponRate} onChange={(e) => update('couponRate', e.target.value)} className="w-full p-2 border rounded-lg text-sm" />
+                    <label htmlFor="ytm-coupon-rate" className="field-label">票息率 (%)</label>
+                    <input id="ytm-coupon-rate" type="number" min="0" step="0.125" value={ytmForm.couponRate} onChange={(e) => update('couponRate', e.target.value)} />
                   </div>
                   <div>
-                    <label htmlFor="ytm-coupon-frequency" className="block text-xs font-medium text-slate-500 mb-1">派息頻率</label>
-                    <select id="ytm-coupon-frequency" value={ytmForm.couponFrequency} onChange={(e) => update('couponFrequency', e.target.value)} className="w-full p-2 border rounded-lg text-sm bg-white">
+                    <label htmlFor="ytm-coupon-frequency" className="field-label">派息頻率</label>
+                    <select id="ytm-coupon-frequency" value={ytmForm.couponFrequency} onChange={(e) => update('couponFrequency', e.target.value)}>
                       <option value="2">半年一次</option>
                     </select>
                   </div>
                   {isCouponTreasury(ytmForm) && (
-                    <div className="col-span-2">
-                      <label htmlFor="ytm-accrued-interest" className="block text-xs font-medium text-slate-500 mb-1">每 100 元面值的應計利息（可選）</label>
-                      <input id="ytm-accrued-interest" type="number" min="0" step="0.001" value={ytmForm.accruedInterestPer100} onChange={(e) => update('accruedInterestPer100', e.target.value)} placeholder="自動計算" className="w-full p-2 border rounded-lg text-sm" />
+                    <div className="field-wide">
+                      <label htmlFor="ytm-accrued-interest" className="field-label">每 100 元面值的應計利息（可選）</label>
+                      <input id="ytm-accrued-interest" type="number" min="0" step="0.001" value={ytmForm.accruedInterestPer100} onChange={(e) => update('accruedInterestPer100', e.target.value)} placeholder="自動計算" />
                     </div>
                   )}
                 </>
               )}
             </div>
 
-            <div className="space-y-3">
+            <div className="quote-result">
               {!ytmQuote.isValid ? (
-                <div className="empty-state h-full min-h-[220px] rounded-xl flex items-center justify-center text-sm text-slate-500 px-4 text-center">
+                <div className="empty-note empty-note--tall">
                   請輸入有效的到期日、價格及面值以計算 YTM。
                 </div>
               ) : (
@@ -1199,7 +1230,7 @@ export default function App() {
                       <div><dt>未計手續費 YTM</dt><dd>{pct(ytmQuote.grossYtm)}</dd></div>
                       <div>
                         <dt>對比 FRED 曲線</dt>
-                        <dd className={ytmQuote.spreadToCurve == null ? '' : ytmQuote.spreadToCurve >= 0 ? 'value-gain' : 'value-loss'}>
+                        <dd>
                           {ytmQuote.spreadToCurve == null ? '--' : `${ytmQuote.spreadToCurve >= 0 ? '+' : '−'}${Math.abs(ytmQuote.spreadToCurve).toFixed(3)}%`}
                         </dd>
                       </div>
@@ -1224,7 +1255,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleAddYtmToLedger}
-                    className="primary-button w-full px-4 py-3 rounded-lg text-sm font-semibold flex items-center justify-center gap-2"
+                    className="primary-button"
                   >
                     <Plus size={16} /> 加入債券帳本
                   </button>
@@ -1243,16 +1274,16 @@ export default function App() {
     else if (ledgerSubTab === 'closed') displayedTrades = [...maturedTrades, ...closedTrades].sort((a,b) => String(b.tradeDate).localeCompare(String(a.tradeDate)));
 
     return (
-      <div className="glass-panel trades-panel rounded-xl overflow-hidden">
-        <div className="panel-heading p-4 flex justify-between items-center">
-          <h3 className="text-base sm:text-lg font-bold text-slate-800">債券交易總帳</h3>
-          <button onClick={openNewTradeForm} className="primary-button px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center"><Plus size={15} className="mr-1" /> 新增交易</button>
+      <div className="trades-panel app-container">
+        <div className="panel-heading">
+          <h2>債券交易總帳</h2>
+          <button onClick={openNewTradeForm} className="primary-button"><Plus size={18} /> 新增交易</button>
         </div>
-        <div className="ledger-tabs flex gap-1 sm:gap-6 px-2 sm:px-4 pt-2 overflow-x-auto" role="tablist" aria-label="帳本分類">
-          <button id="ledger-tab-active" role="tab" aria-selected={ledgerSubTab === 'active'} aria-controls="ledger-panel" onClick={() => setLedgerSubTab('active')} className={`pb-2.5 px-2 text-xs sm:text-sm font-bold flex items-center border-b-2 whitespace-nowrap transition-colors ${ledgerSubTab === 'active' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}><Activity size={14} className="mr-1.5"/> 活躍 ({activeTrades.length})</button>
-          <button id="ledger-tab-closed" role="tab" aria-selected={ledgerSubTab === 'closed'} aria-controls="ledger-panel" onClick={() => setLedgerSubTab('closed')} className={`pb-2.5 px-2 text-xs sm:text-sm font-bold flex items-center border-b-2 whitespace-nowrap transition-colors ${ledgerSubTab === 'closed' ? 'border-slate-800 text-slate-800' : 'border-transparent text-slate-500 hover:text-slate-700'}`}><Archive size={14} className="mr-1.5"/> 已結算 ({maturedTrades.length + closedTrades.length})</button>
-          <button id="ledger-tab-coupons" role="tab" aria-selected={ledgerSubTab === 'coupons'} aria-controls="ledger-panel" onClick={() => setLedgerSubTab('coupons')} className={`pb-2.5 px-2 text-xs sm:text-sm font-bold flex items-center border-b-2 whitespace-nowrap transition-colors ${ledgerSubTab === 'coupons' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}><History size={14} className="mr-1.5"/> 收息 ({receivedCoupons.length})</button>
-          <button id="ledger-tab-deleted" role="tab" aria-selected={ledgerSubTab === 'deleted'} aria-controls="ledger-panel" onClick={() => setLedgerSubTab('deleted')} className={`pb-2.5 px-2 text-xs sm:text-sm font-bold flex items-center border-b-2 whitespace-nowrap transition-colors ${ledgerSubTab === 'deleted' ? 'border-red-500 text-red-500' : 'border-transparent text-slate-500 hover:text-slate-700'}`}><Trash2 size={14} className="mr-1.5"/> 回收桶 ({deletedTrades.length})</button>
+        <div className="ledger-tabs" role="tablist" aria-label="帳本分類">
+          <button id="ledger-tab-active" role="tab" aria-selected={ledgerSubTab === 'active'} aria-controls="ledger-panel" onClick={() => setLedgerSubTab('active')}>活躍 ({activeTrades.length})</button>
+          <button id="ledger-tab-closed" role="tab" aria-selected={ledgerSubTab === 'closed'} aria-controls="ledger-panel" onClick={() => setLedgerSubTab('closed')}>已結算 ({maturedTrades.length + closedTrades.length})</button>
+          <button id="ledger-tab-coupons" role="tab" aria-selected={ledgerSubTab === 'coupons'} aria-controls="ledger-panel" onClick={() => setLedgerSubTab('coupons')}>收息 ({receivedCoupons.length})</button>
+          <button id="ledger-tab-deleted" role="tab" aria-selected={ledgerSubTab === 'deleted'} aria-controls="ledger-panel" onClick={() => setLedgerSubTab('deleted')}>回收桶 ({deletedTrades.length})</button>
         </div>
         {ledgerSubTab === 'active' && (
           <label className="price-source">
@@ -1269,19 +1300,19 @@ export default function App() {
         )}
         <div id="ledger-panel" role="tabpanel" aria-labelledby={`ledger-tab-${ledgerSubTab}`} className="table-shell">
           {ledgerSubTab === 'coupons' ? (
-             <table className="data-table coupon-table w-full text-left text-sm whitespace-nowrap"><thead><tr><th className="p-4">派息日期</th><th className="p-4">CUSIP／類型</th><th className="p-4 text-right">派息金額（美元）</th></tr></thead><tbody>{receivedCoupons.length === 0 ? <tr><td colSpan="3" className="p-8 text-center text-slate-400">尚未有派息紀錄。</td></tr> : [...receivedCoupons].sort((a,b) => b.date - a.date).map(c => (<tr key={c.id}><td data-label="派息日期" className="p-4 font-medium text-slate-700">{c.dateStr}</td><td data-label="CUSIP" className="cell-primary p-4 text-slate-600">{c.cusip}</td><td data-label="金額" className={`p-4 text-right font-bold ${c.amount >= 0 ? 'value-gain' : 'value-loss'}`}>{formatSignedUsd(c.amount)}</td></tr>))}</tbody></table>
+             <table className="data-table coupon-table"><thead><tr><th>派息日期</th><th>CUSIP／類型</th><th className="num">派息金額（美元）</th></tr></thead><tbody>{receivedCoupons.length === 0 ? <tr><td colSpan="3" className="table-empty">尚未有派息紀錄。</td></tr> : [...receivedCoupons].sort((a,b) => b.date - a.date).map(c => (<tr key={c.id}><td data-label="派息日期">{c.dateStr}</td><td data-label="CUSIP" className="cell-primary">{c.cusip}</td><td data-label="金額" className={`num cell-pnl ${c.amount >= 0 ? 'value-gain' : 'value-loss'}`}>{formatSignedUsd(c.amount)}</td></tr>))}</tbody></table>
           ) : ledgerSubTab === 'deleted' ? (
-            <table className="data-table holdings-table w-full text-left text-sm whitespace-nowrap">
-              <thead><tr><th className="p-4">CUSIP</th><th className="p-4">類型</th><th className="p-4 text-right">面值</th><th className="p-4">刪除時間</th><th className="p-4 text-center">操作</th></tr></thead>
-              <tbody>{deletedTrades.length === 0 ? <tr><td colSpan="5" className="p-8 text-center text-slate-400">回收桶沒有交易。</td></tr> : [...deletedTrades].sort((a,b) => String(b.deletedAt).localeCompare(String(a.deletedAt))).map(trade => (<tr key={trade.id}><td data-label="CUSIP" className="cell-primary p-4 font-medium">{trade.cusip || '--'}</td><td data-label="類型" className="p-4">{TREASURY_TYPE_LABELS[trade.type] || trade.type}</td><td data-label="面值" className="p-4 text-right">${toFiniteNumber(trade.faceValue).toLocaleString()}</td><td data-label="刪除時間" className="p-4">{new Date(trade.deletedAt).toLocaleString('zh-HK')}</td><td data-label="操作" className="cell-actions p-4 text-center"><button type="button" onClick={() => handleRestoreTrade(trade)} className="secondary-button px-3 py-2 text-xs font-semibold rounded-lg inline-flex items-center gap-1"><RotateCcw size={14}/> 復原</button></td></tr>))}</tbody>
+            <table className="data-table holdings-table">
+              <thead><tr><th>CUSIP</th><th>類型</th><th className="num">面值</th><th>刪除時間</th><th>操作</th></tr></thead>
+              <tbody>{deletedTrades.length === 0 ? <tr><td colSpan="5" className="table-empty">回收桶沒有交易。</td></tr> : [...deletedTrades].sort((a,b) => String(b.deletedAt).localeCompare(String(a.deletedAt))).map(trade => (<tr key={trade.id}><td data-label="CUSIP" className="cell-primary">{trade.cusip || '--'}</td><td data-label="類型">{TREASURY_TYPE_LABELS[trade.type] || trade.type}</td><td data-label="面值" className="num">${toFiniteNumber(trade.faceValue).toLocaleString()}</td><td data-label="刪除時間">{new Date(trade.deletedAt).toLocaleString('zh-HK')}</td><td data-label="操作" className="cell-actions"><button type="button" onClick={() => handleRestoreTrade(trade)} className="secondary-button"><RotateCcw size={14}/> 復原</button></td></tr>))}</tbody>
             </table>
           ) : (
-            <table className="data-table holdings-table w-full text-left text-sm whitespace-nowrap">
+            <table className="data-table holdings-table">
               <thead>
-                <tr><th className="p-4">CUSIP</th><th className="p-4">方向／類型</th><th className="p-4 text-right">面值</th><th className="p-4 text-right">成本（淨價）</th>{ledgerSubTab === 'active' ? <><th className="p-4 text-right">{followFredPrice ? '市場淨價' : '自訂市場淨價'}</th><th className="p-4 text-right">FRED 理論淨價</th><th className="p-4 text-right">未實現損益</th></> : <><th className="p-4 text-right">平倉價</th><th className="p-4 text-right text-emerald-600">已實現損益</th></>}<th className="p-4 text-center">操作</th></tr>
+                <tr><th>CUSIP</th><th>方向／類型</th><th className="num">面值</th><th className="num">成本（淨價）</th>{ledgerSubTab === 'active' ? <><th className="num">{followFredPrice ? '市場淨價' : '自訂市場淨價'}</th><th className="num">FRED 理論淨價</th><th className="num">未實現損益</th></> : <><th className="num">平倉價</th><th className="num">已實現損益</th></>}<th>操作</th></tr>
               </thead>
               <tbody>
-                {displayedTrades.length === 0 ? <tr><td colSpan="8" className="p-8 text-center text-slate-400">無紀錄。</td></tr> : displayedTrades.map(trade => {
+                {displayedTrades.length === 0 ? <tr><td colSpan="8" className="table-empty">無紀錄。</td></tr> : displayedTrades.map(trade => {
                   const isMaturedBond = isMatured(trade.maturityDate, todayObj) && trade.status !== 'closed';
                   const isUnsupported = !isSupportedTreasuryType(trade);
                   // Actions below keep using `trade`; only the figures follow the price source.
@@ -1304,15 +1335,15 @@ export default function App() {
                   const closePrice = toFiniteNumber(trade.closePrice, marketPrice);
                   return (
                     <tr key={trade.id}>
-                      <td data-label="CUSIP" className="cell-primary p-4 font-medium">{trade.cusip || '--'}<div className="text-[10px] text-slate-400">到期：{trade.maturityDate}</div></td>
-                      <td data-label="類型" className="p-4"><span className={`trade-side ${trade.side === 'sell' ? 'trade-side--sell' : 'trade-side--buy'} px-2 py-0.5 rounded text-[10px] font-bold mr-1`}>{trade.side === 'sell' ? '賣空' : '買入'}</span><span className={`treasury-badge treasury-badge--${trade.type} px-2 py-0.5 rounded text-[10px] font-bold`}>{TREASURY_TYPE_LABELS[trade.type] || trade.type}</span>{isUnsupported && <div className="text-[10px] text-red-600 mt-1 font-bold">暫不支援計算</div>}{isMaturedBond && <div className="text-[10px] text-amber-600 mt-1 font-bold">已到期</div>}{trade.status === 'closed' && <div className="text-[10px] text-slate-500 mt-1">已平倉（{trade.closeDate}）</div>}</td>
-                      <td data-label="面值" className="p-4 text-right">${faceValue.toLocaleString()}</td><td data-label="成本淨價" className="p-4 text-right">{cleanPrice.toFixed(3)}</td>
+                      <td data-label="CUSIP" className="cell-primary">{trade.cusip || '--'}<div className="cell-note">到期：{trade.maturityDate}</div></td>
+                      <td data-label="類型"><span className={`trade-side ${trade.side === 'sell' ? 'trade-side--sell' : 'trade-side--buy'}`}>{trade.side === 'sell' ? '賣空' : '買入'}</span><span className={`treasury-badge treasury-badge--${trade.type}`}>{TREASURY_TYPE_LABELS[trade.type] || trade.type}</span>{isUnsupported && <div className="cell-note value-loss">暫不支援計算</div>}{isMaturedBond && <div className="cell-note is-warning">已到期</div>}{trade.status === 'closed' && <div className="cell-note">已平倉（{trade.closeDate}）</div>}</td>
+                      <td data-label="面值" className="num">${faceValue.toLocaleString()}</td><td data-label="成本淨價" className="num">{cleanPrice.toFixed(3)}</td>
                       {ledgerSubTab === 'active' ? (
-                        <><td data-label="市場淨價" className="p-4 text-right">{editingPriceId === trade.id ? (<div className="flex items-center justify-end"><input aria-label="新市場價格" type="number" step="0.001" className="w-20 border rounded px-1 text-right" value={newPrice} onChange={e=>setNewPrice(e.target.value)}/><button onClick={()=>handleUpdatePrice(trade.id)} className="text-green-600 text-xs ml-1 font-bold">儲存</button></div>) : (<div className="text-right"><button type="button" className="text-blue-600 font-medium flex items-center justify-end ml-auto" onClick={()=>{setEditingPriceId(trade.id); setNewPrice(marketPrice);}}>{marketPrice.toFixed(3)} <Edit2 size={12} className="ml-1 opacity-50"/></button>{isCouponTreasury(trade) && <div className="text-[10px] text-slate-400">應計利息 {accruedInterestPer100.toFixed(3)} · 全價 {dirtyPrice.toFixed(3)}</div>}<div className={`text-[10px] ${priceIsStale ? 'text-amber-600 font-semibold' : 'text-slate-400'}`}>{priceAsOf ? `${isFredPriced ? 'FRED 自動 · 觀察日' : '報價日'} ${priceAsOf}${priceAgeDays > 0 ? `（${priceAgeDays} 日前）` : ''}` : '報價日未記錄'}</div></div>)}</td><td data-label="FRED 理論淨價" className="p-4 text-right"><div className="font-medium text-slate-700">{Number.isFinite(fredEstimatedPrice) && fredEstimatedPrice > 0 ? fredEstimatedPrice.toFixed(3) : '--'}</div>{fredEstimateIsCurrent && <div className="text-[10px] text-slate-400">觀察日 {trade.fredEstimatedAt}</div>}{canAdoptFredPrice && <button type="button" onClick={() => handleAdoptFredPrice(trade)} title="以 FRED 理論淨價作為自訂市場淨價，報價日為 FRED 觀察日" className="text-[10px] text-amber-600 font-semibold underline underline-offset-2 mt-0.5">採用為市場價</button>}</td><td data-label="損益" className={`p-4 text-right font-bold ${pnl == null ? 'text-slate-400' : pnl>=0?'value-gain':'value-loss'}`}>{pnl == null ? '--' : formatSignedUsd(pnl)}</td></>
+                        <><td data-label="市場淨價" className="num">{editingPriceId === trade.id ? (<div className="price-editor"><input aria-label="新市場價格" type="number" step="0.001" value={newPrice} onChange={e=>setNewPrice(e.target.value)}/><button onClick={()=>handleUpdatePrice(trade.id)} className="link-button">儲存</button></div>) : (<div><button type="button" className="price-button" onClick={()=>{setEditingPriceId(trade.id); setNewPrice(marketPrice);}}>{marketPrice.toFixed(3)} <Edit2 size={13}/></button>{isCouponTreasury(trade) && <div className="cell-note">應計利息 {accruedInterestPer100.toFixed(3)} · <span className="nowrap">全價 {dirtyPrice.toFixed(3)}</span></div>}<div className={`cell-note ${priceIsStale ? 'is-warning' : ''}`}>{priceAsOf ? `${isFredPriced ? 'FRED 自動 · 觀察日' : '報價日'} ${priceAsOf}` : '報價日未記錄'}{priceAsOf && priceAgeDays > 0 && <span className="nowrap">（{priceAgeDays} 日前）</span>}</div></div>)}</td><td data-label="FRED 理論淨價" className="num"><div>{Number.isFinite(fredEstimatedPrice) && fredEstimatedPrice > 0 ? fredEstimatedPrice.toFixed(3) : '--'}</div>{fredEstimateIsCurrent && <div className="cell-note">觀察日 {trade.fredEstimatedAt}</div>}{canAdoptFredPrice && <button type="button" onClick={() => handleAdoptFredPrice(trade)} title="以 FRED 理論淨價作為自訂市場淨價，報價日為 FRED 觀察日" className="link-button">採用為市場價</button>}</td><td data-label="損益" className={`num cell-pnl ${pnl == null ? '' : pnl>=0?'value-gain':'value-loss'}`}>{pnl == null ? '--' : formatSignedUsd(pnl)}</td></>
                       ) : (
-                        <><td data-label="平倉價" className="p-4 text-right font-medium">{trade.status === 'closed' ? closePrice.toFixed(3) : '100.000（面值）'}</td><td data-label="損益" className={`p-4 text-right font-bold ${pnl == null ? 'text-slate-400' : pnl>=0?'value-gain':'value-loss'}`}>{pnl == null ? '--' : formatSignedUsd(pnl)}</td></>
+                        <><td data-label="平倉價" className="num">{trade.status === 'closed' ? closePrice.toFixed(3) : '100.000（面值）'}</td><td data-label="損益" className={`num cell-pnl ${pnl == null ? '' : pnl>=0?'value-gain':'value-loss'}`}>{pnl == null ? '--' : formatSignedUsd(pnl)}</td></>
                       )}
-                      <td data-label="操作" className="cell-actions p-4 text-center"><div className="flex items-center justify-center space-x-2"><button aria-label="編輯交易" title="編輯交易" onClick={()=>{setFormData(trade); setEditingTradeId(trade.id); setIsFormOpen(true);}} className="icon-button text-blue-500 p-1 rounded"><Edit2 size={16} /></button>{ledgerSubTab === 'active' && <button aria-label="平倉" onClick={()=>{setClosingTradeId(trade.id); setCloseData({ closeDate: formatDateOnly(new Date()), closePrice: trade.currentMarketPrice, closeCommission: 0, closeAccruedInterestPer100: '' }); setIsCloseModalOpen(true);}} className="icon-button text-orange-500 p-1 rounded" title="平倉"><LogOut size={16} /></button>}<button aria-label="移至回收桶" title="移至回收桶" onClick={() => handleDeleteTrade(trade)} className="icon-button text-red-500 p-1 rounded"><Trash2 size={16} /></button></div></td>
+                      <td data-label="操作" className="cell-actions"><div><button aria-label="編輯交易" title="編輯交易" onClick={()=>{setFormData(trade); setEditingTradeId(trade.id); setIsFormOpen(true);}} className="icon-button"><Edit2 size={18} /></button>{ledgerSubTab === 'active' && <button aria-label="平倉" onClick={()=>{setClosingTradeId(trade.id); setCloseData({ closeDate: formatDateOnly(new Date()), closePrice: trade.currentMarketPrice, closeCommission: 0, closeAccruedInterestPer100: '' }); setIsCloseModalOpen(true);}} className="icon-button" title="平倉"><LogOut size={18} /></button>}<button aria-label="移至回收桶" title="移至回收桶" onClick={() => handleDeleteTrade(trade)} className="icon-button icon-button--danger"><Trash2 size={18} /></button></div></td>
                     </tr>
                   );
                 })}
@@ -1325,136 +1356,123 @@ export default function App() {
   };
 
   return (
-    <div className="app-shell min-h-screen font-sans pb-20">
-      <nav className="app-nav text-white px-3 sm:px-4 py-2.5 sm:py-3 sticky top-0 z-20">
-        <div className="app-container mx-auto flex justify-between items-center gap-3">
-          <div className="flex items-center space-x-2.5 min-w-0">
-            <div className="brand-mark brand-mark--small w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm flex-shrink-0">債</div>
-            <h1 className="app-title text-base sm:text-xl font-bold tracking-tight truncate">美國國債帳本</h1>
+    <div className="app-shell">
+      <header className="app-nav">
+        <div className="app-container">
+          <h1>美國國債帳本</h1>
+          <div className="primary-tabs" role="tablist" aria-label="主要功能">
+            <button id="primary-tab-dashboard" role="tab" aria-selected={activeTab === 'dashboard'} aria-controls="primary-panel" onClick={() => setActiveTab('dashboard')}>
+              <TrendingUp size={20} aria-hidden="true" /> 債券分析
+            </button>
+            <button id="primary-tab-trades" role="tab" aria-selected={activeTab === 'trades'} aria-controls="primary-panel" onClick={() => setActiveTab('trades')}>
+              <History size={20} aria-hidden="true" /> 債券帳本
+            </button>
+            <button id="primary-tab-ytm" role="tab" aria-selected={activeTab === 'ytm'} aria-controls="primary-panel" onClick={() => setActiveTab('ytm')}>
+              <Calculator size={20} aria-hidden="true" /> 到期收益率試算
+            </button>
           </div>
-          {user && (
-            <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
-              <span className="text-xs text-slate-300 hidden lg:inline truncate max-w-[160px]" title={`UID：${user.uid}`}>{user.email}</span>
-              <button onClick={handleExport} disabled={trades.length + deletedTrades.length === 0} className="nav-action text-xs sm:text-sm px-2.5 py-1.5 rounded-md flex items-center gap-1" title="匯出資料">
-                <Download size={14}/><span className="hidden sm:inline">匯出</span>
-              </button>
-              <button onClick={handleImport} className="nav-action text-xs sm:text-sm px-2.5 py-1.5 rounded-md flex items-center gap-1" title="匯入資料">
-                <Upload size={14}/><span className="hidden sm:inline">匯入</span>
-              </button>
-              <button onClick={handleLogout} className="nav-action nav-action--danger text-xs sm:text-sm px-2.5 py-1.5 rounded-md flex items-center gap-1" title="登出">
-                <LogOut size={14}/><span className="hidden sm:inline">登出</span>
-              </button>
-            </div>
-          )}
+          <div className="nav-actions">
+            <span className="nav-user" title={`UID：${user.uid}`}>{user.email}</span>
+            <button onClick={handleExport} disabled={trades.length + deletedTrades.length === 0} title="匯出資料" aria-label="匯出資料"><Download size={18}/><span>匯出</span></button>
+            <button onClick={handleImport} title="匯入資料" aria-label="匯入資料"><Upload size={18}/><span>匯入</span></button>
+            <button onClick={handleLogout} title="登出" aria-label="登出"><LogOut size={18}/><span>登出</span></button>
+          </div>
         </div>
-      </nav>
-      <main className="app-main app-container mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6">
+      </header>
+      <main>
         {dbError && (
-          <div role="alert" className="status-banner status-banner--danger mb-4 rounded-xl px-4 py-3 text-sm flex items-start gap-2">
-            <AlertCircle size={17} className="mt-0.5 flex-shrink-0" />
+          <div role="alert" className="status-banner status-banner--danger">
+            <AlertCircle size={17} />
             <span>{dbError}</span>
           </div>
         )}
         {!isOnline && (
-          <div role="status" className="status-banner status-banner--offline mb-4 rounded-xl px-4 py-3 text-sm flex items-start gap-2">
-            <WifiOff size={17} className="mt-0.5 flex-shrink-0" />
+          <div role="status" className="status-banner status-banner--offline">
+            <WifiOff size={17} />
             <span>離線模式：正在顯示這部裝置上的帳本副本。新增或修改會先儲存在裝置上，重新連線後自動同步。{pendingWriteCount > 0 && `（${pendingWriteCount} 項待同步）`}</span>
           </div>
         )}
         {isOnline && pendingWriteCount > 0 && (
-          <div role="status" className="status-banner status-banner--offline mb-4 rounded-xl px-4 py-3 text-sm flex items-start gap-2">
-            <Loader2 size={17} className="mt-0.5 flex-shrink-0 animate-spin" />
+          <div role="status" className="status-banner status-banner--offline">
+            <Loader2 size={17} className="animate-spin" />
             <span>正在同步 {pendingWriteCount} 項變更…</span>
           </div>
         )}
         {writeError && (
-          <div role="alert" className="status-banner status-banner--danger mb-4 rounded-xl px-4 py-3 text-sm flex items-start gap-2">
-            <AlertCircle size={17} className="mt-0.5 flex-shrink-0" />
-            <span className="flex-1">{writeError}</span>
+          <div role="alert" className="status-banner status-banner--danger">
+            <AlertCircle size={17} />
+            <span>{writeError}</span>
             <button type="button" onClick={() => setWriteError('')} aria-label="關閉提示" className="banner-dismiss"><X size={15} /></button>
           </div>
         )}
         {stalePriceTrades.length > 0 && (
-          <div role="status" className="status-banner status-banner--warning mb-4 rounded-xl px-4 py-3 text-sm flex flex-wrap items-start gap-2">
-            <AlertCircle size={17} className="mt-0.5 flex-shrink-0" />
-            <span className="flex-1 min-w-[200px]">有 {stalePriceTrades.length} 筆持倉的自訂市場價超過 {STALE_MARKET_PRICE_DAYS} 日未更新或沒有報價日期。YTM 會按報價日計算，但市值及未實現損益仍沿用舊價。</span>
+          <div role="status" className="status-banner status-banner--warning">
+            <AlertCircle size={17} />
+            <span>有 {stalePriceTrades.length} 筆持倉的自訂市場價超過 {STALE_MARKET_PRICE_DAYS} 日未更新或沒有報價日期。YTM 會按報價日計算，但市值及未實現損益仍沿用舊價。</span>
             {(activeTab !== 'trades' || ledgerSubTab !== 'active') && (
-              <button type="button" onClick={() => { setActiveTab('trades'); setLedgerSubTab('active'); }} className="text-xs font-semibold underline underline-offset-2">前往帳本更新</button>
+              <button type="button" onClick={() => { setActiveTab('trades'); setLedgerSubTab('active'); }} className="link-button">前往帳本更新</button>
             )}
           </div>
         )}
         {unsupportedTips.length > 0 && (
-          <div role="status" className="status-banner status-banner--warning mb-4 rounded-xl px-4 py-3 text-sm flex items-start gap-2">
-            <AlertCircle size={17} className="mt-0.5 flex-shrink-0" />
+          <div role="status" className="status-banner status-banner--warning">
+            <AlertCircle size={17} />
             <span>偵測到 {unsupportedTips.length} 筆既有 TIPS。資料仍保留在帳本，但在加入 CPI 指數比率模型前不會計入估值、YTM、利息或損益。</span>
           </div>
         )}
-        <div className="primary-nav-wrap mb-5">
-        <div className="primary-tabs grid grid-cols-3 gap-1 p-1 rounded-xl" role="tablist" aria-label="主要功能">
-          <button id="primary-tab-dashboard" role="tab" aria-selected={activeTab === 'dashboard'} aria-controls="primary-panel" onClick={() => setActiveTab('dashboard')} className={`primary-tab px-2 sm:px-5 py-2 rounded-lg text-sm font-semibold flex items-center justify-center gap-1.5 ${activeTab === 'dashboard' ? 'is-active' : ''}`}>
-            <TrendingUp size={15}/> 債券分析
-          </button>
-          <button id="primary-tab-trades" role="tab" aria-selected={activeTab === 'trades'} aria-controls="primary-panel" onClick={() => setActiveTab('trades')} className={`primary-tab px-2 sm:px-5 py-2 rounded-lg text-sm font-semibold flex items-center justify-center gap-1.5 ${activeTab === 'trades' ? 'is-active' : ''}`}>
-            <History size={15}/> 債券帳本
-          </button>
-          <button id="primary-tab-ytm" role="tab" aria-selected={activeTab === 'ytm'} aria-controls="primary-panel" onClick={() => setActiveTab('ytm')} className={`primary-tab px-2 sm:px-5 py-2 rounded-lg text-sm font-semibold flex items-center justify-center gap-1.5 ${activeTab === 'ytm' ? 'is-active' : ''}`}>
-            <Calculator size={15}/> 到期收益率試算
-          </button>
-        </div>
-        </div>
         <div id="primary-panel" role="tabpanel" aria-labelledby={`primary-tab-${activeTab}`}>
           {activeTab === 'dashboard' ? renderDashboard() : activeTab === 'ytm' ? renderYtmCalculator() : renderTrades()}
         </div>
       </main>
 
       {isFormOpen && (
-        <div className="modal-backdrop fixed inset-0 flex items-center justify-center p-3 sm:p-4 z-50">
-          <div ref={tradeDialogRef} role="dialog" aria-modal="true" aria-labelledby="trade-dialog-title" className="modal-panel rounded-2xl w-full max-w-md overflow-hidden">
-            <div className="modal-header p-5 flex justify-between items-center"><h2 id="trade-dialog-title" className="text-lg font-bold">{editingTradeId ? '編輯交易' : '新增債券交易'}</h2><button onClick={closeTradeForm} className="modal-close text-xl font-bold" aria-label="關閉">&times;</button></div>
-            <div className="p-5 overflow-y-auto max-h-[60vh]">
-              <form id="tradeForm" onSubmit={handleSaveTrade} className="space-y-4">
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="col-span-2">
-                      <label htmlFor="trade-cusip" className="block text-xs font-medium text-slate-500 mb-1">CUSIP／名稱</label>
-                      <input id="trade-cusip" required name="cusip" value={formData.cusip} onChange={(e)=>setFormData(withCusipTerms('trade', {...formData, cusip: e.target.value}))} autoComplete="off" className="w-full p-2 border rounded-lg text-sm" />
+        <div className="modal-backdrop">
+          <div ref={tradeDialogRef} role="dialog" aria-modal="true" aria-labelledby="trade-dialog-title" className="modal-panel">
+            <div className="modal-header"><h2 id="trade-dialog-title">{editingTradeId ? '編輯交易' : '新增債券交易'}</h2><button onClick={closeTradeForm} className="icon-button" aria-label="關閉"><X size={20} /></button></div>
+            <div className="modal-body">
+              <form id="tradeForm" onSubmit={handleSaveTrade}>
+                  <div className="field-grid">
+                    <div className="field-wide">
+                      <label htmlFor="trade-cusip" className="field-label">CUSIP／名稱</label>
+                      <input id="trade-cusip" required name="cusip" value={formData.cusip} onChange={(e)=>setFormData(withCusipTerms('trade', {...formData, cusip: e.target.value}))} autoComplete="off" />
                       {renderCusipHint(formData, (terms) => setFormData((prev) => ({ ...prev, ...terms })))}
                     </div>
                     <div>
-                      <label htmlFor="trade-type" className="block text-xs font-medium text-slate-500 mb-1">債券類型</label>
-                      <select id="trade-type" required name="type" value={formData.type} onChange={(e)=>setFormData({...formData, type: e.target.value, couponRate: e.target.value==='t-bill'?0:formData.couponRate, couponFrequency: e.target.value==='t-bill'?0:2})} className="w-full p-2 border rounded-lg text-sm"><option value="t-bill">短期國庫券（T-Bill）</option><option value="t-note">中期國庫券（T-Note）</option><option value="t-bond">長期國庫券（T-Bond）</option><option value="tips" disabled>通脹保值國債（TIPS，暫未支援）</option></select>
+                      <label htmlFor="trade-type" className="field-label">債券類型</label>
+                      <select id="trade-type" required name="type" value={formData.type} onChange={(e)=>setFormData({...formData, type: e.target.value, couponRate: e.target.value==='t-bill'?0:formData.couponRate, couponFrequency: e.target.value==='t-bill'?0:2})}><option value="t-bill">短期國庫券（T-Bill）</option><option value="t-note">中期國庫券（T-Note）</option><option value="t-bond">長期國庫券（T-Bond）</option><option value="tips" disabled>通脹保值國債（TIPS，暫未支援）</option></select>
                     </div>
                     <div>
-                      <label htmlFor="trade-side" className="block text-xs font-medium text-slate-500 mb-1">交易方向</label>
-                      <select id="trade-side" required name="side" value={formData.side} onChange={(e)=>setFormData({...formData, side: e.target.value})} className="w-full p-2 border rounded-lg text-sm"><option value="buy">買入</option><option value="sell">賣空</option></select>
+                      <label htmlFor="trade-side" className="field-label">交易方向</label>
+                      <select id="trade-side" required name="side" value={formData.side} onChange={(e)=>setFormData({...formData, side: e.target.value})}><option value="buy">買入</option><option value="sell">賣空</option></select>
                     </div>
                     <div>
-                      <label htmlFor="trade-date" className="block text-xs font-medium text-slate-500 mb-1">買入／開倉交收日</label>
-                      <input id="trade-date" required type="date" name="tradeDate" value={formData.tradeDate} onChange={(e)=>setFormData({...formData, tradeDate: e.target.value})} className="w-full p-2 border rounded-lg text-sm" />
+                      <label htmlFor="trade-date" className="field-label">買入／開倉交收日</label>
+                      <input id="trade-date" required type="date" name="tradeDate" value={formData.tradeDate} onChange={(e)=>setFormData({...formData, tradeDate: e.target.value})} />
                     </div>
                     <div>
-                      <label htmlFor="trade-maturity-date" className="block text-xs font-medium text-slate-500 mb-1">到期日</label>
-                      <input id="trade-maturity-date" required type="date" name="maturityDate" value={formData.maturityDate} onChange={(e)=>setFormData({...formData, maturityDate: e.target.value})} className="w-full p-2 border rounded-lg text-sm" />
+                      <label htmlFor="trade-maturity-date" className="field-label">到期日</label>
+                      <input id="trade-maturity-date" required type="date" name="maturityDate" value={formData.maturityDate} onChange={(e)=>setFormData({...formData, maturityDate: e.target.value})} />
                     </div>
                     <div>
-                      <label htmlFor="trade-face-value" className="block text-xs font-medium text-slate-500 mb-1">面值（美元）</label>
-                      <input id="trade-face-value" required type="number" name="faceValue" value={formData.faceValue} onChange={(e)=>setFormData({...formData, faceValue: e.target.value})} className="w-full p-2 border rounded-lg text-sm" />
+                      <label htmlFor="trade-face-value" className="field-label">面值（美元）</label>
+                      <input id="trade-face-value" required type="number" name="faceValue" value={formData.faceValue} onChange={(e)=>setFormData({...formData, faceValue: e.target.value})} />
                     </div>
                     <div>
-                      <label htmlFor="trade-clean-price" className="block text-xs font-medium text-slate-500 mb-1">淨價</label>
-                      <input id="trade-clean-price" required type="number" step="0.001" name="cleanPrice" value={formData.cleanPrice} onChange={(e)=>setFormData({...formData, cleanPrice: e.target.value})} className="w-full p-2 border rounded-lg text-sm" />
+                      <label htmlFor="trade-clean-price" className="field-label">淨價</label>
+                      <input id="trade-clean-price" required type="number" step="0.001" name="cleanPrice" value={formData.cleanPrice} onChange={(e)=>setFormData({...formData, cleanPrice: e.target.value})} />
                     </div>
                     <div>
-                      <label htmlFor="trade-commission" className="block text-xs font-medium text-slate-500 mb-1">手續費（美元）</label>
-                      <input id="trade-commission" type="number" step="0.01" name="commission" value={formData.commission} onChange={(e)=>setFormData({...formData, commission: e.target.value})} className="w-full p-2 border rounded-lg text-sm" />
+                      <label htmlFor="trade-commission" className="field-label">手續費（美元）</label>
+                      <input id="trade-commission" type="number" step="0.01" name="commission" value={formData.commission} onChange={(e)=>setFormData({...formData, commission: e.target.value})} />
                     </div>
                     {formData.type !== 't-bill' && (<>
-                      <div className="col-span-2">
-                        <label htmlFor="trade-coupon-rate" className="block text-xs font-medium text-slate-500 mb-1">票息率（%）</label>
-                        <input id="trade-coupon-rate" required type="number" step="0.125" name="couponRate" value={formData.couponRate} onChange={(e)=>setFormData({...formData, couponRate: e.target.value})} className="w-full p-2 border rounded-lg text-sm" />
+                      <div>
+                        <label htmlFor="trade-coupon-rate" className="field-label">票息率（%）</label>
+                        <input id="trade-coupon-rate" required type="number" step="0.125" name="couponRate" value={formData.couponRate} onChange={(e)=>setFormData({...formData, couponRate: e.target.value})} />
                       </div>
-                      <div className="col-span-2">
-                        <label htmlFor="trade-coupon-frequency" className="block text-xs font-medium text-slate-500 mb-1">派息頻率</label>
-                        <select id="trade-coupon-frequency" name="couponFrequency" value={formData.couponFrequency} onChange={(e)=>setFormData({...formData, couponFrequency: e.target.value})} className="w-full p-2 border rounded-lg text-sm">
+                      <div className="field-wide">
+                        <label htmlFor="trade-coupon-frequency" className="field-label">派息頻率</label>
+                        <select id="trade-coupon-frequency" name="couponFrequency" value={formData.couponFrequency} onChange={(e)=>setFormData({...formData, couponFrequency: e.target.value})}>
                           {Number(formData.couponFrequency) !== 2 && <option value={formData.couponFrequency} disabled>舊資料頻率不受支援，請改為半年一次</option>}
                           <option value="2">半年一次</option>
                         </select>
@@ -1463,30 +1481,30 @@ export default function App() {
                   </div>
               </form>
               {isCouponTreasury(formData) && (
-                <div className="mt-4">
-                  <label htmlFor="trade-accrued-interest" className="block text-xs font-medium text-slate-500 mb-1">每 100 元面值的應計利息（可選）</label>
-                  <input id="trade-accrued-interest" type="number" min="0" step="0.001" value={formData.accruedInterestPer100 || ''} onChange={(e)=>setFormData({...formData, accruedInterestPer100: e.target.value})} placeholder="自動計算" className="w-full p-2 border rounded-lg text-sm" />
+                <div className="field-after">
+                  <label htmlFor="trade-accrued-interest" className="field-label">每 100 元面值的應計利息（可選）</label>
+                  <input id="trade-accrued-interest" type="number" min="0" step="0.001" value={formData.accruedInterestPer100 || ''} onChange={(e)=>setFormData({...formData, accruedInterestPer100: e.target.value})} placeholder="自動計算" />
                 </div>
               )}
             </div>
-            <div className="modal-footer p-5 flex justify-end space-x-3"><button onClick={closeTradeForm} className="secondary-button px-4 py-2 text-sm font-medium rounded-lg">取消</button><button type="submit" form="tradeForm" className="primary-button px-4 py-2 text-sm font-medium rounded-lg">儲存交易</button></div>
+            <div className="modal-footer"><button onClick={closeTradeForm} className="secondary-button">取消</button><button type="submit" form="tradeForm" className="primary-button">儲存交易</button></div>
           </div>
         </div>
       )}
       
       {/* 平倉彈出視窗 */}
       {isCloseModalOpen && (
-        <div className="modal-backdrop fixed inset-0 flex items-center justify-center p-3 sm:p-4 z-50">
-          <div ref={closeDialogRef} role="dialog" aria-modal="true" aria-labelledby="close-dialog-title" className="modal-panel rounded-2xl w-full max-w-sm overflow-hidden">
-            <div className="modal-header modal-header--warning p-5 flex justify-between items-center"><h2 id="close-dialog-title" className="text-lg font-bold flex items-center"><LogOut size={20} className="mr-2"/> 平倉結算</h2></div>
-            <form id="closeForm" onSubmit={handleClosePosition} className="p-5 space-y-4">
-              <p className="text-sm text-slate-600 mb-4">平倉後，該筆債券會移入「已結算區」，利潤會按全價（淨價加應計利息）鎖定。</p>
-              <div><label htmlFor="close-date" className="block text-xs font-medium text-slate-500 mb-1">賣出／平倉交收日</label><input id="close-date" required type="date" value={closeData.closeDate} onChange={(e)=>setCloseData({...closeData, closeDate: e.target.value})} className="w-full p-2 border rounded-lg text-sm" /></div>
-              <div><label htmlFor="close-price" className="block text-xs font-medium text-slate-500 mb-1">成交淨價</label><input id="close-price" required type="number" step="0.001" value={closeData.closePrice} onChange={(e)=>setCloseData({...closeData, closePrice: e.target.value})} className="w-full p-2 border rounded-lg text-sm" /></div>
-              {isCouponTreasury(trades.find((trade) => trade.id === closingTradeId)) && <div><label htmlFor="close-accrued-interest" className="block text-xs font-medium text-slate-500 mb-1">每 100 元面值的平倉應計利息（可選）</label><input id="close-accrued-interest" type="number" min="0" step="0.001" value={closeData.closeAccruedInterestPer100} onChange={(e)=>setCloseData({...closeData, closeAccruedInterestPer100: e.target.value})} placeholder="自動計算" className="w-full p-2 border rounded-lg text-sm" /></div>}
-              <div><label htmlFor="close-commission" className="block text-xs font-medium text-slate-500 mb-1">平倉手續費（美元）</label><input id="close-commission" type="number" step="0.01" value={closeData.closeCommission} onChange={(e)=>setCloseData({...closeData, closeCommission: e.target.value})} className="w-full p-2 border rounded-lg text-sm" /></div>
+        <div className="modal-backdrop">
+          <div ref={closeDialogRef} role="dialog" aria-modal="true" aria-labelledby="close-dialog-title" className="modal-panel">
+            <div className="modal-header"><h2 id="close-dialog-title">平倉結算</h2></div>
+            <form id="closeForm" onSubmit={handleClosePosition} className="modal-body field-stack">
+              <p>平倉後，該筆債券會移入「已結算區」，利潤會按全價（淨價加應計利息）鎖定。</p>
+              <div><label htmlFor="close-date" className="field-label">賣出／平倉交收日</label><input id="close-date" required type="date" value={closeData.closeDate} onChange={(e)=>setCloseData({...closeData, closeDate: e.target.value})} /></div>
+              <div><label htmlFor="close-price" className="field-label">成交淨價</label><input id="close-price" required type="number" step="0.001" value={closeData.closePrice} onChange={(e)=>setCloseData({...closeData, closePrice: e.target.value})} /></div>
+              {isCouponTreasury(trades.find((trade) => trade.id === closingTradeId)) && <div><label htmlFor="close-accrued-interest" className="field-label">每 100 元面值的平倉應計利息（可選）</label><input id="close-accrued-interest" type="number" min="0" step="0.001" value={closeData.closeAccruedInterestPer100} onChange={(e)=>setCloseData({...closeData, closeAccruedInterestPer100: e.target.value})} placeholder="自動計算" /></div>}
+              <div><label htmlFor="close-commission" className="field-label">平倉手續費（美元）</label><input id="close-commission" type="number" step="0.01" value={closeData.closeCommission} onChange={(e)=>setCloseData({...closeData, closeCommission: e.target.value})} /></div>
             </form>
-            <div className="modal-footer p-5 flex justify-end space-x-3"><button onClick={() => setIsCloseModalOpen(false)} className="secondary-button px-4 py-2 text-sm font-medium rounded-lg">取消</button><button type="submit" form="closeForm" className="danger-button px-4 py-2 text-sm font-medium rounded-lg">確認平倉</button></div>
+            <div className="modal-footer"><button onClick={() => setIsCloseModalOpen(false)} className="secondary-button">取消</button><button type="submit" form="closeForm" className="primary-button">確認平倉</button></div>
           </div>
         </div>
       )}

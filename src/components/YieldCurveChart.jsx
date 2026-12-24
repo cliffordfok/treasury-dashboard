@@ -9,12 +9,12 @@ import {
   YAxis,
 } from 'recharts';
 
-// Validated together on the dark surface (all pairs); mirrored by --series-* in index.css.
-const CURVE_COLOR = '#c98500';
-const POSITION_COLORS = { buy: '#3987e5', sell: '#d55181' };
-const SURFACE = '#111a2a';
-const GRID = 'rgba(148, 163, 184, 0.12)';
-const TEXT_MUTED = '#9aa9be';
+// Theme-aware tokens from index.css; buy/sell are validated together on both surfaces.
+const CURVE_COLOR = 'var(--ink)';
+const POSITION_COLORS = { buy: 'var(--series-buy)', sell: 'var(--series-sell)' };
+const SURFACE = 'var(--page)';
+const GRID = 'var(--line)';
+const TEXT_MUTED = 'var(--muted)';
 const TENOR_TICKS = [1, 2, 3, 5, 7, 10, 20, 30];
 // Positions within this distance on the square-root tenor axis share a tooltip.
 const NEARBY_SQRT_DISTANCE = 0.16;
@@ -66,7 +66,7 @@ export default function YieldCurveChart({ curvePoints, bondDots }) {
       <ComposedChart data={curvePoints} margin={{ top: 18, right: 12, bottom: 4, left: 0 }}>
         <defs>
           <linearGradient id="yieldArea" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={CURVE_COLOR} stopOpacity={0.16} />
+            <stop offset="0%" stopColor={CURVE_COLOR} stopOpacity={0.07} />
             <stop offset="100%" stopColor={CURVE_COLOR} stopOpacity={0} />
           </linearGradient>
         </defs>
@@ -78,7 +78,7 @@ export default function YieldCurveChart({ curvePoints, bondDots }) {
           domain={[0, 30]}
           ticks={TENOR_TICKS}
           tickFormatter={(value) => `${value}年`}
-          tick={{ fontSize: 11, fill: TEXT_MUTED }}
+          tick={{ fontSize: 12, fill: TEXT_MUTED }}
           tickLine={false}
           axisLine={{ stroke: GRID }}
           tickMargin={8}
@@ -88,13 +88,13 @@ export default function YieldCurveChart({ curvePoints, bondDots }) {
           domain={domain}
           ticks={ticks}
           tickFormatter={formatPercent}
-          tick={{ fontSize: 11, fill: TEXT_MUTED }}
+          tick={{ fontSize: 12, fill: TEXT_MUTED }}
           tickLine={false}
           axisLine={false}
           width={52}
         />
         <Tooltip
-          cursor={{ stroke: 'rgba(203, 213, 225, 0.35)', strokeWidth: 1 }}
+          cursor={{ stroke: 'var(--muted)', strokeWidth: 1 }}
           content={<YieldCurveTooltip bondDots={bondDots} />}
           isAnimationActive={false}
         />

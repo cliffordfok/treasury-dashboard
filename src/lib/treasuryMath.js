@@ -405,6 +405,13 @@ export const getTradeYTM = (trade, valuationDate) => {
   return solveYTMFromPrice(trade, dirtyPrice, quoteDate);
 };
 
+// Yield locked in when the position was opened, held to maturity and before fees.
+export const getPurchaseYTM = (trade) => {
+  if (!isSupportedTreasuryType(trade)) return null;
+  const dirtyPrice = getDirtyPrice(trade.cleanPrice, getPurchaseAccruedInterestPer100(trade));
+  return dirtyPrice == null ? null : solveYTMFromPrice(trade, dirtyPrice, trade.tradeDate);
+};
+
 export const generateAllCoupons = (trade) => {
   if (!isCouponTreasury(trade) || !trade.couponFrequency || !trade.couponRate) return [];
   const tradeDate = toDateAtMidnight(trade.tradeDate);

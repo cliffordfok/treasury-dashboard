@@ -61,7 +61,7 @@ test('lists nearby positions in the yield-curve tooltip', async ({ page }) => {
   await dot.hover();
   const tooltip = page.locator('.yield-tooltip');
   await expect(tooltip).toContainText('曲線收益率');
-  await expect(tooltip).toContainText('912797STALE');
+  await expect(tooltip).toContainText('912797STALE · 買入 YTM');
 });
 
 for (const [label, dismiss] of [

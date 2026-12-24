@@ -21,11 +21,10 @@ const NEARBY_SQRT_DISTANCE = 0.16;
 
 const formatPercent = (value) => `${Number(value.toFixed(2))}%`;
 
-const getYieldAxis = (points) => {
-  const yields = points.map((point) => point.yield);
+const getYieldAxis = (yields) => {
   const min = Math.min(...yields);
   const max = Math.max(...yields);
-  const step = max - min > 1.2 ? 0.5 : 0.25;
+  const step = [0.25, 0.5, 1, 2, 5, 10].find((size) => (max - min) / size <= 5) ?? 25;
   const low = Math.floor((min - 0.05) / step) * step;
   const high = Math.ceil((max + 0.05) / step) * step;
   const ticks = [];
@@ -51,7 +50,7 @@ const YieldCurveTooltip = ({ active, label, payload, bondDots }) => {
         <div key={dot.id} className="yield-tooltip-row">
           <span className="yield-tooltip-key yield-tooltip-key--dot" style={{ background: POSITION_COLORS[dot.side] ?? POSITION_COLORS.buy }} />
           <strong>{dot.y.toFixed(3)}%</strong>
-          <span>{dot.cusip} · {dot.side === 'sell' ? '賣空' : '買入'}</span>
+          <span>{dot.cusip} · {dot.side === 'sell' ? '賣空' : '買入'} YTM</span>
         </div>
       ))}
     </div>
@@ -59,7 +58,7 @@ const YieldCurveTooltip = ({ active, label, payload, bondDots }) => {
 };
 
 export default function YieldCurveChart({ curvePoints, bondDots }) {
-  const { domain, ticks } = getYieldAxis(curvePoints);
+  const { domain, ticks } = getYieldAxis([...curvePoints.map((point) => point.yield), ...bondDots.map((dot) => dot.y)]);
 
   return (
     <ResponsiveContainer width="100%" height="100%">

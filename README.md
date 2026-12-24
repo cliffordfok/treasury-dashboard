@@ -23,7 +23,7 @@
 
 ## 本機開發
 
-環境需求：Node.js 22.12 或以上。執行 Firestore Emulator 規則測試另需 Java 21。
+環境需求：Node.js 24.12 或以上。執行 Firebase Emulator 測試（規則及 e2e）另需 Java 25。
 
 ```bash
 npm ci

@@ -81,3 +81,29 @@ test('fills a CUSIP typed before the securities list has loaded', async ({ page 
   await expect(page.locator('#ytm-maturity-date')).toHaveValue(KNOWN_NOTE.maturityDate);
   await expect(page.locator('.cusip-hint')).toContainText('已按財政部資料');
 });
+
+test('fills a CUSIP typed just as the securities list arrives', async ({ page }) => {
+  // Types in the gap between the list resolving and React rendering it: far enough
+  // along the microtask queue for the app to have stored it, before any new task.
+  await page.addInitScript((cusip) => {
+    const readJson = Response.prototype.json;
+    Response.prototype.json = async function json() {
+      const data = await readJson.call(this);
+      if (this.url.includes('treasury-securities')) {
+        (async () => {
+          for (let step = 0; step < 50; step += 1) await null;
+          const input = document.querySelector('#ytm-cusip');
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, cusip);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        })();
+      }
+      return data;
+    };
+  }, KNOWN_BILL.cusip);
+  await openApp(page);
+  await signIn(page, uniqueUid());
+  await page.getByRole('tab', { name: /到期收益率試算/ }).click();
+  await expect(page.locator('#ytm-cusip')).toHaveValue(KNOWN_BILL.cusip);
+  await expect(page.locator('#ytm-type')).toHaveValue('t-bill');
+  await expect(page.locator('#ytm-maturity-date')).toHaveValue(KNOWN_BILL.maturityDate);
+});

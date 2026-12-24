@@ -25,6 +25,17 @@ describe('rolling cash flow forecast', () => {
     expect(forecast.months.map(({ month, total }) => [month, total])).toEqual([['2027-01', 10200], ['2027-03', 50000]]);
   });
 
+  it('lists every month in the window, with interest and principal kept apart', () => {
+    const { calendar } = buildCashFlowForecast([makeBill(), makeTrade()], '2026-12-31');
+    expect(calendar.map(({ month }) => month)).toEqual([
+      '2026-12', '2027-01', '2027-02', '2027-03', '2027-04', '2027-05', '2027-06',
+      '2027-07', '2027-08', '2027-09', '2027-10', '2027-11', '2027-12',
+    ]);
+    expect(calendar[0]).toEqual({ month: '2026-12', coupon: 0, principal: 0 });
+    expect(calendar[1]).toEqual({ month: '2027-01', coupon: 200, principal: 0 });
+    expect(calendar[3]).toEqual({ month: '2027-03', coupon: 0, principal: 50000 });
+  });
+
   it('excludes today and includes the last day of the window', () => {
     const bill = (id, maturityDate) => makeBill({ id, maturityDate });
     const forecast = buildCashFlowForecast([

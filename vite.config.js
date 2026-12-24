@@ -29,8 +29,8 @@ export default defineConfig(({ mode }) => ({
         short_name: '國債帳本',
         description: '美債投資組合管理工具',
         lang: 'zh-HK',
-        theme_color: '#080C14',
-        background_color: '#080C14',
+        theme_color: '#1D3FE0',
+        background_color: '#1D3FE0',
         display: 'standalone',
         start_url: '/treasury-dashboard/',
         scope: '/treasury-dashboard/',
@@ -41,7 +41,7 @@ export default defineConfig(({ mode }) => ({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,png,svg,ico}'],
+        globPatterns: ['**/*.{js,css,html,png,svg,ico}', 'assets/archivo-latin-wght-*.woff2'],
         runtimeCaching: [
           {
             urlPattern: /treasury-securities\.json$/,

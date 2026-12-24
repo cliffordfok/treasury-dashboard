@@ -1,5 +1,6 @@
 import {
   addMonthsClamped,
+  formatDateOnly,
   generateAllCoupons,
   isSupportedTreasuryType,
   toDateAtMidnight,
@@ -37,12 +38,18 @@ export const buildCashFlowForecast = (trades, valuationDate, months = CASH_FLOW_
     .sort((a, b) => a.date - b.date || a.kind.localeCompare(b.kind) || a.cusip.localeCompare(b.cusip));
 
   const byMonth = new Map();
+  // Every calendar month the window touches, including those without payments.
+  const calendar = Array.from({ length: end ? months + 1 : 0 }, (_, index) => {
+    const date = new Date(start.getFullYear(), start.getMonth() + index, 1);
+    return { month: formatDateOnly(date).slice(0, 7), coupon: 0, principal: 0 };
+  });
   let couponTotal = 0;
   let principalTotal = 0;
   events.forEach((event) => {
     if (event.kind === 'coupon') couponTotal += event.amount;
     else principalTotal += event.amount;
     const key = event.dateStr.slice(0, 7);
+    calendar.find(({ month }) => month === key)[event.kind] += event.amount;
     if (!byMonth.has(key)) byMonth.set(key, { month: key, total: 0, events: [] });
     const group = byMonth.get(key);
     group.total += event.amount;
@@ -55,5 +62,6 @@ export const buildCashFlowForecast = (trades, valuationDate, months = CASH_FLOW_
     total: couponTotal + principalTotal,
     count: events.length,
     months: [...byMonth.values()],
+    calendar,
   };
 };

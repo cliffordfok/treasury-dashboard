@@ -10,6 +10,7 @@ import {
   generateAllCoupons,
   getCouponDates,
   getPurchaseAccruedInterestPer100,
+  getPurchaseYTM,
   getTBillInvestmentYield,
   getTBillPriceFromInvestmentYield,
   getTBillYearBasis,
@@ -207,6 +208,34 @@ describe('street-convention coupon yields', () => {
       const price = yieldToPrice(bond, 4.4, settlement);
       expect(solveYTMFromPrice(bond, price, toDateAtMidnight(settlement))).toBeCloseTo(4.4, 8);
     }
+  });
+});
+
+describe('purchase yield', () => {
+  const bill = {
+    type: 't-bill', tradeDate: '2026-07-09', maturityDate: '2027-01-07', cleanPrice: 98,
+    currentMarketPrice: 99.5, priceUpdatedAt: '2026-10-01', couponRate: 0, couponFrequency: 0,
+  };
+  const note = {
+    type: 't-note', tradeDate: '2026-08-15', maturityDate: '2031-08-15', cleanPrice: 100,
+    currentMarketPrice: 95, priceUpdatedAt: '2026-10-01', couponRate: 4, couponFrequency: 2,
+  };
+
+  it('uses the purchase price and date, not the latest quote', () => {
+    // (100 - 98) / 98 x 365 / 182
+    expect(getPurchaseYTM(bill)).toBeCloseTo(4.09285, 4);
+    expect(getPurchaseYTM(note)).toBeCloseTo(4, 6);
+    expect(getTradeYTM(note, '2026-10-11')).toBeGreaterThan(5);
+  });
+
+  it('honours the accrued interest recorded at purchase', () => {
+    expect(getPurchaseYTM({ ...note, accruedInterestPer100: 1 })).toBeLessThan(4);
+  });
+
+  it('returns nothing for unusable terms', () => {
+    expect(getPurchaseYTM({ ...note, cleanPrice: 0 })).toBeNull();
+    expect(getPurchaseYTM({ ...note, tradeDate: '2031-08-15' })).toBeNull();
+    expect(getPurchaseYTM({ ...note, type: 'tips' })).toBeNull();
   });
 });
 

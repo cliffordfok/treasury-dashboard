@@ -39,6 +39,25 @@ describe('portfolio yield', () => {
     expect(totalWeightYTM).toBeCloseTo((longYield * 98 - shortYield * 97.5) / (98 + 97.5), 10);
   });
 
+  it('averages coupons and T-Bill discounts into monthly interest', () => {
+    // 2,000 discount over 182 days: 2,000 x 365 / 182 / 12 a month.
+    const bill = makeBill();
+    const note = makeBill({
+      id: 'note', type: 't-note', maturityDate: '2030-07-09', faceValue: 60000, couponRate: 4, couponFrequency: 2,
+    });
+    const monthly = (activeTrades) => calculatePortfolioMetrics({ activeTrades, valuationDate }).monthlyAvgIncome;
+
+    expect(monthly([bill])).toBeCloseTo(334.2491, 4);
+    expect(monthly([note])).toBeCloseTo(200, 10);
+    expect(monthly([bill, note])).toBeCloseTo(534.2491, 4);
+    expect(monthly([makeBill({ side: 'sell' })])).toBeCloseTo(-334.2491, 4);
+  });
+
+  it('keeps T-Bill interest independent of later market prices', () => {
+    const { monthlyAvgIncome } = calculatePortfolioMetrics({ activeTrades: [makeBill({ currentMarketPrice: 99.6 })], valuationDate });
+    expect(monthlyAvgIncome).toBeCloseTo(334.2491, 4);
+  });
+
   it('returns no yield when there is no priced active position', () => {
     expect(calculatePortfolioMetrics({ activeTrades: [], valuationDate }).totalWeightYTM).toBeNull();
   });

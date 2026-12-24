@@ -31,6 +31,7 @@ import {
   getMarketPriceAgeDays,
   getMarketPriceAsOf,
   getMarketYTMFromCurve,
+  getPurchaseYTM,
   getTradeYTM,
   isCouponTreasury,
   isMarketPriceStale,
@@ -592,8 +593,7 @@ export default function App() {
       const days = calculateForwardDaysBetween(todayObj, t.maturityDate);
       if (!days || days <= 0) return null;
       const remainingYears = days / 365.25;
-      const marketYtm = getMarketYTMFromCurve(yieldCurve, remainingYears);
-      return { id: t.id, cusip: t.cusip || t.type.toUpperCase(), x: remainingYears, y: marketYtm, side: t.side };
+      return { id: t.id, cusip: t.cusip || t.type.toUpperCase(), x: remainingYears, y: getPurchaseYTM(t), side: t.side };
     }).filter(d => d?.y != null);
     return {
       curvePoints,
@@ -978,7 +978,7 @@ export default function App() {
                 <div>
                   <dt>平均每月利息</dt>
                   <dd>${formatUsd(portfolioMetrics.monthlyAvgIncome)}</dd>
-                  <dd className="hero-note">按活躍持倉票息年化後平均</dd>
+                  <dd className="hero-note">票息加短期國庫券折讓，年化後平均</dd>
                 </div>
               </dl>
             </div>
@@ -1044,8 +1044,8 @@ export default function App() {
             </div>
             <ul className="chart-legend" aria-label="圖例">
               <li><span className="legend-line" aria-hidden="true" />收益率曲線</li>
-              <li><span className="legend-dot legend-dot--buy" aria-hidden="true" />買入持倉</li>
-              <li><span className="legend-dot legend-dot--sell" aria-hidden="true" />賣空持倉</li>
+              <li><span className="legend-dot legend-dot--buy" aria-hidden="true" />買入 YTM</li>
+              <li><span className="legend-dot legend-dot--sell" aria-hidden="true" />賣空 YTM</li>
             </ul>
           {yieldCurveError && <p className="inline-error" role="alert"><AlertCircle size={14} />{yieldCurveError}</p>}
           {yieldCurveChartData ? (

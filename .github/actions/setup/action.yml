@@ -13,7 +13,7 @@ runs:
       id: node
       uses: actions/setup-node@v7
       with:
-        node-version: 22
+        node-version: 24
         package-manager-cache: false
 
     # Caches the installed tree, not just npm's download cache: extracting ~770 MB of
@@ -36,7 +36,7 @@ runs:
       uses: actions/setup-java@v6
       with:
         distribution: temurin
-        java-version: '21'
+        java-version: '25'
 
     - name: Cache Firebase emulators
       if: inputs.emulators == 'true'

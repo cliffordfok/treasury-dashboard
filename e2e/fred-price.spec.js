@@ -11,6 +11,8 @@ test('follows the FRED price for valuation without overwriting stored quotes', a
   const bill = tradeRow(page, '912797STALE');
   await expect(bill.locator('td[data-label="FRED 理論淨價"]')).toContainText(`觀察日 ${isoDate(-1)}`);
   await expect(priceCell(bill)).toContainText('98.000');
+  // The estimate is derived on screen; writing it back would retry forever if rejected.
+  expect(await readStoredTrade(uid, 'bill-stale')).not.toHaveProperty('fredEstimatedPrice');
 
   const toggle = page.getByRole('checkbox', { name: /自動採用 FRED 理論價/ });
   await expect(toggle).not.toBeChecked();

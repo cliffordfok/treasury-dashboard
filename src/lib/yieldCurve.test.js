@@ -14,6 +14,7 @@ import {
   hasCurrentFredEstimate,
   normalizeYieldCurve,
   shouldUpdateFredEstimate,
+  withFredEstimate,
   withFredMarketPrice,
 } from './yieldCurve.js';
 
@@ -228,5 +229,37 @@ describe('withFredMarketPrice', () => {
   ])('keeps the stored price for %s', (_, overrides) => {
     const trade = makeTrade(overrides);
     expect(withFredMarketPrice(trade)).toBe(trade);
+  });
+});
+
+describe('withFredEstimate', () => {
+  const curve = normalizeYieldCurve(makeCurve());
+  const trade = {
+    type: 't-note', side: 'buy', status: 'active', tradeDate: '2026-01-05', maturityDate: '2030-01-15',
+    faceValue: 10000, cleanPrice: 99, couponRate: 4, couponFrequency: 2, currentMarketPrice: 98,
+  };
+
+  it('derives the estimate from the loaded curve and leaves the quote alone', () => {
+    const before = { ...trade };
+    const result = withFredEstimate(trade, curve);
+    expect(result.fredEstimatedPrice).toBeCloseTo(getFredTheoreticalEstimate(trade, curve).cleanPrice, 3);
+    expect(result.fredEstimatedAt).toBe('2026-09-03');
+    expect(hasCurrentFredEstimate(result)).toBe(true);
+    expect(result.currentMarketPrice).toBe(98);
+    expect(trade).toEqual(before);
+  });
+
+  it('replaces an estimate stored for an older date or other terms', () => {
+    const stored = { ...withFredEstimate(trade, curve), fredEstimatedPrice: 1 };
+    expect(withFredEstimate({ ...stored, fredEstimatedAt: '2026-09-02' }, curve).fredEstimatedPrice).toBeGreaterThan(90);
+    expect(withFredEstimate({ ...stored, fredPricingSignature: 'outdated' }, curve).fredEstimatedPrice).toBeGreaterThan(90);
+  });
+
+  it('keeps the stored trade without a curve, with a newer estimate, or for TIPS', () => {
+    const newer = { ...withFredEstimate(trade, curve), fredEstimatedAt: '2026-09-04' };
+    const tips = { ...trade, type: 'tips' };
+    expect(withFredEstimate(trade, null)).toBe(trade);
+    expect(withFredEstimate(newer, curve)).toBe(newer);
+    expect(withFredEstimate(tips, curve)).toBe(tips);
   });
 });

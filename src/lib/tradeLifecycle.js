@@ -39,6 +39,20 @@ export const TRADE_FORM_FIELDS = [
   'couponRate', 'commission', 'couponFrequency', 'accruedInterestPer100',
 ];
 
+// Applies the edit form to a stored trade. Until the user or FRED reprices a
+// position its market price is just a copy of the purchase quote, so correcting
+// the purchase price or date must correct that copy too.
+export const applyTradeFormEdit = (trade, formFields) => {
+  const next = { ...trade, ...formFields };
+  const holdsPurchaseQuote = trade.status !== 'closed'
+    && Number(trade.currentMarketPrice) === Number(trade.cleanPrice)
+    && (!trade.priceUpdatedAt || trade.priceUpdatedAt === trade.tradeDate);
+  const quoteChanged = Number(next.cleanPrice) !== Number(trade.cleanPrice) || next.tradeDate !== trade.tradeDate;
+  return holdsPurchaseQuote && quoteChanged
+    ? { ...next, currentMarketPrice: next.cleanPrice, priceUpdatedAt: next.tradeDate }
+    : next;
+};
+
 // Diff two versions of a stored trade so an update only writes the fields the
 // action changed; concurrent edits to other fields (e.g. from another device) survive.
 export const buildTradePatch = (currentTrade, nextTrade) => {

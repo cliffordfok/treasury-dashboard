@@ -43,19 +43,19 @@ import {
   toDateAtMidnight,
   toFiniteNumber,
 } from './lib/treasuryMath.js';
+import { CASH_FLOW_MONTHS, buildCashFlowForecast } from './lib/cashFlow.js';
 import { calculatePortfolioMetrics } from './lib/portfolio.js';
 import { describeFirestoreError } from './lib/firestoreErrors.js';
 import {
-  getFredPricingSignature,
-  getFredTheoreticalEstimate,
   hasCurrentFredEstimate,
   normalizeYieldCurve,
-  shouldUpdateFredEstimate,
+  withFredEstimate,
   withFredMarketPrice,
 } from './lib/yieldCurve.js';
 import {
   REMOVED_FIELD,
   TRADE_FORM_FIELDS,
+  applyTradeFormEdit,
   buildTradeBackup,
   buildTradePatch,
   markTradeDeleted,
@@ -238,6 +238,18 @@ export default function App() {
   const [selectedBenchmark, setSelectedBenchmark] = useState('UST10Y');
   const [importAuditLog, setImportAuditLog] = useState([]);
 
+  // Every way out of the form must also end the edit; otherwise the next new
+  // trade would be saved over the one that was being edited.
+  const closeTradeForm = useCallback(() => {
+    setIsFormOpen(false);
+    setEditingTradeId(null);
+  }, []);
+  const openNewTradeForm = () => {
+    setFormData(defaultForm);
+    setEditingTradeId(null);
+    setIsFormOpen(true);
+  };
+
   useEffect(() => {
     const dialog = isCloseModalOpen ? closeDialogRef.current : isFormOpen ? tradeDialogRef.current : null;
     if (!dialog) return undefined;
@@ -248,7 +260,7 @@ export default function App() {
       if (event.key === 'Escape') {
         event.preventDefault();
         if (isCloseModalOpen) setIsCloseModalOpen(false);
-        else setIsFormOpen(false);
+        else closeTradeForm();
         return;
       }
       if (event.key !== 'Tab') return;
@@ -276,7 +288,7 @@ export default function App() {
       document.removeEventListener('keydown', handleDialogKeyDown);
       previouslyFocused?.focus?.();
     };
-  }, [isCloseModalOpen, isFormOpen]);
+  }, [isCloseModalOpen, isFormOpen, closeTradeForm]);
 
   useEffect(() => {
     const refreshValuationDate = () => {
@@ -445,41 +457,6 @@ export default function App() {
     };
   }, []);
 
-  // --- 當 yield curve 載入後，更新獨立的 FRED 理論估值，不覆寫使用者市場價 ---
-  const priceUpdatesInFlightRef = useRef(new Set());
-  useEffect(() => {
-    if (!yieldCurve?.points?.length || !user || !isDbReady) return;
-    const curveDate = yieldCurve.observationDate;
-    if (!curveDate) return;
-    const toUpdate = trades.filter(t =>
-      isSupportedTreasuryType(t)
-      && t.status !== 'closed'
-      && !isMatured(t.maturityDate, todayObj)
-      && shouldUpdateFredEstimate(t, curveDate)
-      && !priceUpdatesInFlightRef.current.has(t.id)
-    );
-    for (const trade of toUpdate) {
-      priceUpdatesInFlightRef.current.add(trade.id);
-      (async () => {
-        try {
-          const estimate = getFredTheoreticalEstimate(trade, yieldCurve);
-          if (!estimate) return;
-          await updateTradeInDB(trade, {
-            ...trade,
-            fredEstimatedPrice: roundMarketPriceForStorage(estimate.cleanPrice),
-            fredEstimatedAt: estimate.observationDate,
-            fredPricingSignature: getFredPricingSignature(trade),
-          });
-        } catch (err) {
-          console.error('更新 FRED 理論估值失敗：', trade.id, err);
-          setWriteError(`FRED 理論估值未能儲存；使用者市場價沒有被修改。${describeFirestoreError(err)}`);
-        } finally {
-          priceUpdatesInFlightRef.current.delete(trade.id);
-        }
-      })();
-    }
-  }, [yieldCurve, trades, user, isDbReady, updateTradeInDB, todayObj]);
-
   const handleRefreshCurve = async () => {
     setIsFetchingCurve(true);
     try {
@@ -547,10 +524,14 @@ export default function App() {
 
   // --- Derived Data ---
   const {
-    active: activeTrades,
+    active: storedActiveTrades,
     matured: maturedTrades,
     closed: closedTrades,
   } = useMemo(() => partitionTradesByLifecycle(trades, todayObj), [trades, todayObj]);
+  const activeTrades = useMemo(
+    () => storedActiveTrades.map((trade) => withFredEstimate(trade, yieldCurve)),
+    [storedActiveTrades, yieldCurve],
+  );
   const unsupportedTips = useMemo(() => trades.filter(t => t.type === 'tips'), [trades]);
   const applyPriceSource = useCallback((trade) => (followFredPrice ? withFredMarketPrice(trade) : trade), [followFredPrice]);
   const supportedActiveTrades = useMemo(
@@ -562,6 +543,8 @@ export default function App() {
   const allCoupons = useMemo(() => trades.filter(isSupportedTreasuryType).flatMap(generateAllCoupons), [trades]);
   const receivedCoupons = useMemo(() => allCoupons.filter(c => c.date <= todayObj), [allCoupons, todayObj]);
   const upcomingCouponsList = useMemo(() => allCoupons.filter(c => c.date > todayObj && c.date.getFullYear() === todayObj.getFullYear()), [allCoupons, todayObj]);
+
+  const cashFlow = useMemo(() => buildCashFlowForecast(trades, todayObj), [trades, todayObj]);
 
   // --- PnL Calculations ---
   const portfolioMetrics = useMemo(() => calculatePortfolioMetrics({
@@ -744,17 +727,17 @@ export default function App() {
       alert(`平倉交收日（${existingTrade.closeDate}）必須介乎開倉交收日與到期日之間，請調整日期。`);
       return;
     }
-    // Only the form's own fields change; prices, FRED estimates and close terms
-    // stay as stored so a stale form cannot overwrite newer values.
+    // Only the form's own fields change, plus a market price still copied from the
+    // purchase quote; other prices and close terms stay as stored so a stale form cannot overwrite newer values.
     const formFields = pickFields(formData, TRADE_FORM_FIELDS);
     const saved = existingTrade
-      ? await runWrite(() => updateTradeInDB(existingTrade, { ...existingTrade, ...formFields }), '儲存交易')
+      ? await runWrite(() => updateTradeInDB(existingTrade, applyTradeFormEdit(existingTrade, formFields)), '儲存交易')
       : await runWrite(() => {
         const newTrade = normalizeTradeForStorage({ ...formFields, id: makeTradeId(), status: 'active' });
         return createTradeInDB({ ...newTrade, currentMarketPrice: newTrade.cleanPrice, priceUpdatedAt: newTrade.tradeDate });
       }, '儲存交易');
     if (!saved) return;
-    setIsFormOpen(false); setEditingTradeId(null);
+    closeTradeForm();
   };
 
   const handleClosePosition = async (e) => {
@@ -1029,21 +1012,38 @@ export default function App() {
             </div>
             <CouponCalendar monthlyTotals={couponCalendar} currentMonth={todayObj.getMonth()} />
           </div>
-          <div className="glass-panel rounded-xl" aria-labelledby="upcoming-coupons-title">
+          <div className="glass-panel rounded-xl" role="region" aria-labelledby="cash-flow-title">
             <div className="panel-heading">
-              <h3 id="upcoming-coupons-title"><Wallet size={18} /> 今年尚餘派息</h3>
-              {upcomingCouponsList.length > 0 && <span className="panel-count">{upcomingCouponsList.length} 筆</span>}
+              <div className="min-w-0">
+                <h3 id="cash-flow-title"><Wallet size={18} /> 未來 {CASH_FLOW_MONTHS} 個月現金流</h3>
+                <p className="panel-subtitle">遇週末或假期，實際付款會順延至下一個工作日。</p>
+              </div>
+              {cashFlow.count > 0 && <span className="panel-count">{cashFlow.count} 筆</span>}
             </div>
-            {upcomingCouponsList.length === 0 ? <p className="empty-note">今年內暫無剩餘派息。</p> : (
-              <ul className="coupon-list">
-                {upcomingCouponsList.map(c => (
-                  <li key={c.id}>
-                    <span className="coupon-date">{c.dateStr.slice(5).replace('-', '/')}</span>
-                    <span className="coupon-cusip">{c.cusip}</span>
-                    <strong className={valueTone(c.amount)}>{formatSignedUsd(c.amount)}</strong>
-                  </li>
-                ))}
-              </ul>
+            {cashFlow.count === 0 ? <p className="empty-note">未來 {CASH_FLOW_MONTHS} 個月暫無派息或到期本金。</p> : (
+              <>
+                <dl className="cash-flow-summary">
+                  <div><dt>派息</dt><dd>{formatSignedUsd(cashFlow.couponTotal)}</dd></div>
+                  <div><dt>到期本金</dt><dd>{formatSignedUsd(cashFlow.principalTotal)}</dd></div>
+                  <div><dt>合計</dt><dd>{formatSignedUsd(cashFlow.total)}</dd></div>
+                </dl>
+                <div className="cash-flow-months" role="group" aria-label="每月現金流明細" tabIndex={0}>
+                  {cashFlow.months.map(({ month, total, events }) => (
+                    <section key={month}>
+                      <h4><span>{month.slice(0, 4)}年{Number(month.slice(5))}月</span><span>{formatSignedUsd(total)}</span></h4>
+                      <ul className="coupon-list">
+                        {events.map((event) => (
+                          <li key={event.id}>
+                            <span className="coupon-date">{event.dateStr.slice(5).replace('-', '/')}</span>
+                            <span className="coupon-cusip">{event.cusip}<small>{event.kind === 'principal' ? '到期本金' : '派息'}</small></span>
+                            <strong className={valueTone(event.amount)}>{formatSignedUsd(event.amount)}</strong>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  ))}
+                </div>
+              </>
             )}
           </div>
         </section>
@@ -1246,7 +1246,7 @@ export default function App() {
       <div className="glass-panel trades-panel rounded-xl overflow-hidden">
         <div className="panel-heading p-4 flex justify-between items-center">
           <h3 className="text-base sm:text-lg font-bold text-slate-800">債券交易總帳</h3>
-          <button onClick={() => { setFormData(defaultForm); setIsFormOpen(true); }} className="primary-button px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center"><Plus size={15} className="mr-1" /> 新增交易</button>
+          <button onClick={openNewTradeForm} className="primary-button px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center"><Plus size={15} className="mr-1" /> 新增交易</button>
         </div>
         <div className="ledger-tabs flex gap-1 sm:gap-6 px-2 sm:px-4 pt-2 overflow-x-auto" role="tablist" aria-label="帳本分類">
           <button id="ledger-tab-active" role="tab" aria-selected={ledgerSubTab === 'active'} aria-controls="ledger-panel" onClick={() => setLedgerSubTab('active')} className={`pb-2.5 px-2 text-xs sm:text-sm font-bold flex items-center border-b-2 whitespace-nowrap transition-colors ${ledgerSubTab === 'active' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}><Activity size={14} className="mr-1.5"/> 活躍 ({activeTrades.length})</button>
@@ -1410,7 +1410,7 @@ export default function App() {
       {isFormOpen && (
         <div className="modal-backdrop fixed inset-0 flex items-center justify-center p-3 sm:p-4 z-50">
           <div ref={tradeDialogRef} role="dialog" aria-modal="true" aria-labelledby="trade-dialog-title" className="modal-panel rounded-2xl w-full max-w-md overflow-hidden">
-            <div className="modal-header p-5 flex justify-between items-center"><h2 id="trade-dialog-title" className="text-lg font-bold">{editingTradeId ? '編輯交易' : '新增債券交易'}</h2><button onClick={() => setIsFormOpen(false)} className="modal-close text-xl font-bold" aria-label="關閉">&times;</button></div>
+            <div className="modal-header p-5 flex justify-between items-center"><h2 id="trade-dialog-title" className="text-lg font-bold">{editingTradeId ? '編輯交易' : '新增債券交易'}</h2><button onClick={closeTradeForm} className="modal-close text-xl font-bold" aria-label="關閉">&times;</button></div>
             <div className="p-5 overflow-y-auto max-h-[60vh]">
               <form id="tradeForm" onSubmit={handleSaveTrade} className="space-y-4">
                   <div className="grid grid-cols-2 gap-4">
@@ -1469,7 +1469,7 @@ export default function App() {
                 </div>
               )}
             </div>
-            <div className="modal-footer p-5 flex justify-end space-x-3"><button onClick={() => setIsFormOpen(false)} className="secondary-button px-4 py-2 text-sm font-medium rounded-lg">取消</button><button type="submit" form="tradeForm" className="primary-button px-4 py-2 text-sm font-medium rounded-lg">儲存交易</button></div>
+            <div className="modal-footer p-5 flex justify-end space-x-3"><button onClick={closeTradeForm} className="secondary-button px-4 py-2 text-sm font-medium rounded-lg">取消</button><button type="submit" form="tradeForm" className="primary-button px-4 py-2 text-sm font-medium rounded-lg">儲存交易</button></div>
           </div>
         </div>
       )}

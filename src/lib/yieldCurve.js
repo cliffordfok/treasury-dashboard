@@ -230,6 +230,21 @@ export const shouldUpdateFredEstimate = (trade, observationDate) => {
   return !estimatedAt || estimatedAt < observationDate;
 };
 
+// Adds the estimate for the loaded curve to an open position, for display and
+// valuation only. It is derived data, so it is never written back; an estimate
+// stored by an earlier version remains the fallback when no newer curve is loaded.
+export const withFredEstimate = (trade, curve) => {
+  if (!isSupportedTreasuryType(trade) || !shouldUpdateFredEstimate(trade, curve?.observationDate)) return trade;
+  const estimate = getFredTheoreticalEstimate(trade, curve);
+  if (!estimate) return trade;
+  return {
+    ...trade,
+    fredEstimatedPrice: Math.round(estimate.cleanPrice * 1000) / 1000,
+    fredEstimatedAt: estimate.observationDate,
+    fredPricingSignature: getFredPricingSignature(trade),
+  };
+};
+
 // Values an open position at its FRED estimate when that is newer than the user's
 // own quote. Returns a copy for display and valuation only: the stored quote is
 // never touched, so turning the option off restores it.

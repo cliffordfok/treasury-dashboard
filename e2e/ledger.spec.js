@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { calculateForwardDaysBetween, getTBillInvestmentYield } from '../src/lib/treasuryMath.js';
-import { isoDate, setupLedger, tradeRow, updateMarketPrice } from './helpers.js';
+import { isoDate, readStoredTrade, setupLedger, tradeRow, updateMarketPrice } from './helpers.js';
 
 test('imports a backup and rejects a closed trade without close terms', async ({ page }) => {
   const { dialogs } = await setupLedger(page);
@@ -62,4 +62,57 @@ test('lists nearby positions in the yield-curve tooltip', async ({ page }) => {
   const tooltip = page.locator('.yield-tooltip');
   await expect(tooltip).toContainText('曲線收益率');
   await expect(tooltip).toContainText('912797STALE');
+});
+
+for (const [label, dismiss] of [
+  ['取消', (page) => page.getByRole('button', { name: '取消' }).click()],
+  ['×', (page) => page.getByRole('button', { name: '關閉', exact: true }).click()],
+  ['Esc', (page) => page.keyboard.press('Escape')],
+]) {
+  test(`adds a new trade after an edit is dismissed with ${label}`, async ({ page }) => {
+    const { uid } = await setupLedger(page);
+    await page.getByRole('tab', { name: /債券帳本/ }).click();
+    await tradeRow(page, '91282NOTE').getByRole('button', { name: '編輯交易' }).click();
+    const title = page.locator('#trade-dialog-title');
+    await expect(title).toHaveText('編輯交易');
+    await dismiss(page);
+    await expect(title).toHaveCount(0);
+
+    await page.getByRole('button', { name: '新增交易' }).click();
+    await expect(title).toHaveText('新增債券交易');
+    await page.getByLabel('CUSIP／名稱').fill('BRANDNEW');
+    await page.locator('#trade-maturity-date').fill(isoDate(900));
+    await page.getByRole('button', { name: '儲存交易' }).click();
+    await expect(tradeRow(page, 'BRANDNEW')).toHaveCount(1);
+    await expect(tradeRow(page, '91282NOTE')).toHaveCount(1);
+    expect((await readStoredTrade(uid, 'note-fresh')).cusip).toBe('91282NOTE');
+  });
+}
+
+test('corrects the copied market price when the purchase price is corrected', async ({ page }) => {
+  const { uid } = await setupLedger(page);
+  await page.getByRole('tab', { name: /債券帳本/ }).click();
+  const correctPurchasePrice = async (cusip, price) => {
+    await tradeRow(page, cusip).getByRole('button', { name: '編輯交易' }).click();
+    await page.locator('#trade-clean-price').fill(price);
+    await page.getByRole('button', { name: '儲存交易' }).click();
+    await expect(page.locator('#trade-dialog-title')).toHaveCount(0);
+  };
+  await correctPurchasePrice('912797STALE', '97.5');
+  await correctPurchasePrice('91282NOTE', '98.5');
+  const marketPrice = (cusip) => tradeRow(page, cusip).locator('td[data-label="市場淨價"]');
+  await expect(marketPrice('912797STALE')).toContainText('97.500');
+  await expect(marketPrice('91282NOTE')).toContainText('100.250');
+  expect(Number((await readStoredTrade(uid, 'bill-stale')).currentMarketPrice)).toBe(97.5);
+});
+
+test('shows coupons and maturing principal for the next 12 months', async ({ page }) => {
+  await setupLedger(page);
+  const panel = page.getByRole('region', { name: /未來 12 個月現金流/ });
+  const maturity = panel.getByRole('listitem').filter({ hasText: '912797STALE' });
+  await expect(maturity).toContainText('到期本金');
+  await expect(maturity).toContainText('+$100,000.00');
+  // Two half-yearly coupons per note, whatever the time of year; the short pays its own.
+  await expect(panel.getByRole('listitem').filter({ hasText: '91282NOTE' })).toHaveText([/派息.*\+\$1,062\.50/, /派息.*\+\$1,062\.50/]);
+  await expect(panel.getByRole('listitem').filter({ hasText: '91282SHORT' })).toHaveText([/派息.*-\$387\.50/, /派息.*-\$387\.50/]);
 });

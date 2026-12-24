@@ -58,7 +58,8 @@ export default defineConfig(({ mode }) => ({
             options: {
               cacheName: 'fred-data',
               networkTimeoutSeconds: 10,
-              expiration: { maxAgeSeconds: 86400 },
+              // Estimates are computed from this curve, so keep it for longer offline spells.
+              expiration: { maxAgeSeconds: 30 * 86400 },
             },
           },
         ],

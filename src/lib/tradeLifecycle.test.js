@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   REMOVED_FIELD,
+  applyTradeFormEdit,
   buildTradeBackup,
   buildTradePatch,
   markTradeDeleted,
@@ -197,5 +198,35 @@ describe('partial trade updates', () => {
   it('returns an empty patch when nothing changed and refuses to switch documents', () => {
     expect(buildTradePatch(stored, { ...stored })).toEqual({});
     expect(() => buildTradePatch(stored, { ...stored, id: 'trade-2' })).toThrow();
+  });
+});
+
+describe('editing the purchase quote', () => {
+  const trade = {
+    id: 'a', type: 't-note', status: 'active', tradeDate: '2026-12-01', cleanPrice: 89.5,
+    currentMarketPrice: 89.5, priceUpdatedAt: '2026-12-01',
+  };
+  const edit = { cleanPrice: '98.5', tradeDate: '2026-12-02' };
+
+  it('corrects a market price that is still the purchase quote', () => {
+    expect(applyTradeFormEdit(trade, edit)).toMatchObject({ currentMarketPrice: '98.5', priceUpdatedAt: '2026-12-02' });
+    expect(applyTradeFormEdit({ ...trade, priceUpdatedAt: undefined }, edit)).toMatchObject({ currentMarketPrice: '98.5' });
+  });
+
+  it.each([
+    ['a different market price', { currentMarketPrice: 97 }],
+    ['the same price quoted on a later date', { priceUpdatedAt: '2026-12-10' }],
+    ['a closed trade', { status: 'closed' }],
+  ])('keeps %s', (_label, overrides) => {
+    const stored = { ...trade, ...overrides };
+    const result = applyTradeFormEdit(stored, edit);
+    expect(result.currentMarketPrice).toBe(stored.currentMarketPrice);
+    expect(result.priceUpdatedAt).toBe(stored.priceUpdatedAt);
+    expect(result.cleanPrice).toBe('98.5');
+  });
+
+  it('leaves the quote alone when only other fields change', () => {
+    const stored = { ...trade, priceUpdatedAt: undefined };
+    expect(applyTradeFormEdit(stored, { commission: 5 })).toEqual({ ...stored, commission: 5 });
   });
 });

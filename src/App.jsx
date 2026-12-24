@@ -352,11 +352,14 @@ export default function App() {
   const securitiesRequestedRef = useRef(false);
   // Forms whose CUSIP was typed before the list arrived; filled once it loads.
   const pendingCusipFormsRef = useRef(new Set());
+  // Readable by input handlers as soon as the list arrives, before the next render.
+  const securitiesIndexRef = useRef(null);
   useEffect(() => {
     if (!needsSecurities || securitiesRequestedRef.current) return;
     securitiesRequestedRef.current = true;
     fetchTreasurySecurities()
       .then((index) => {
+        securitiesIndexRef.current = index;
         const pending = pendingCusipFormsRef.current;
         if (pending.has('trade')) setFormData((prev) => fillTermsFromIndex(prev, index));
         if (pending.has('ytm')) setYtmForm((prev) => fillTermsFromIndex(prev, index));
@@ -371,8 +374,9 @@ export default function App() {
 
   // Typing a known CUSIP fills in the bond's official terms.
   const withCusipTerms = (formKey, form) => {
-    if (securitiesStatus === 'idle') pendingCusipFormsRef.current.add(formKey);
-    return fillTermsFromIndex(form, securitiesIndex);
+    const index = securitiesIndexRef.current;
+    if (!index) pendingCusipFormsRef.current.add(formKey);
+    return fillTermsFromIndex(form, index);
   };
 
   const renderCusipHint = (form, applyTerms) => {

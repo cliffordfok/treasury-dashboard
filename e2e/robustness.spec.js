@@ -90,7 +90,7 @@ test('keeps quotes in fractions of 1/64 exact', async ({ page }) => {
   const note = tradeRow(page, '91282NOTE');
   await updateMarketPrice(note, 100.015625);
   await expect(note.locator('td[data-label="市場淨價"]')).toContainText('100.015625');
-  expect((await readStoredTrade(uid, 'note-fresh')).currentMarketPrice).toBe(100.015625);
+  await expect.poll(async () => (await readStoredTrade(uid, 'note-fresh')).currentMarketPrice).toBe(100.015625);
 });
 
 test('refuses negative accrued interest', async ({ page }) => {
@@ -162,4 +162,16 @@ test('ignores a hidden accrued interest once a T-Bill is entered in the calculat
   await page.locator('#ytm-cusip').fill(KNOWN_BILL.cusip);
   await page.locator('#ytm-clean-price').fill('98');
   await expect(page.getByText('扣除結算成本後 YTM')).toBeVisible();
+});
+
+test('gives a refused price back for correction', async ({ page }) => {
+  const { dialogs } = await setupLedger(page);
+  await openLedger(page);
+  const note = tradeRow(page, '91282NOTE');
+  await updateMarketPrice(note, 2_000_000);
+  await expect.poll(() => dialogs.at(-1)).toContain('市場淨價必須介乎');
+  await expect(note.getByLabel('新市場價格')).toHaveValue('2000000');
+  await note.getByLabel('新市場價格').fill('99.5');
+  await note.getByRole('button', { name: '儲存' }).click();
+  await expect(note.locator('td[data-label="市場淨價"]')).toContainText('99.500');
 });

@@ -235,8 +235,7 @@ export default function App() {
   const tradeDialogRef = useRef(null);
   const closeDialogRef = useRef(null);
   
-  const [editingPriceId, setEditingPriceId] = useState(null);
-  const [newPrice, setNewPrice] = useState('');
+  const [priceEdit, setPriceEdit] = useState(null); // { id, value } of the market price being edited
 
   // One form submission at a time: a second click must not record the trade twice.
   const isSubmittingRef = useRef(false);
@@ -829,22 +828,25 @@ export default function App() {
     setIsCloseModalOpen(false);
   };
 
-  const handleUpdatePrice = async (id) => {
-    const n = Number(newPrice);
+  const handleUpdatePrice = async () => {
+    const submitted = priceEdit;
+    const n = Number(submitted.value);
     if (!Number.isFinite(n) || n <= 0) {
       alert('請輸入有效價格');
       return;
     }
     // Close the editor first: the new price shows straight away, and by the time
     // the server answers another row may be open.
-    setEditingPriceId(null);
-    const trade = trades.find(t => t.id === id);
+    setPriceEdit(null);
+    const trade = trades.find(t => t.id === submitted.id);
     if (!trade) return;
-    await runWrite(() => updateTradeInDB(trade, {
+    const saved = await runWrite(() => updateTradeInDB(trade, {
       ...trade,
       currentMarketPrice: roundMarketPriceForStorage(n),
       priceUpdatedAt: formatDateOnly(todayObj),
     }), `更新市場價格（${trade.cusip}）`);
+    // Give a refused price back for correction, unless another row is being edited.
+    if (!saved) setPriceEdit((current) => current ?? submitted);
   };
 
   const handleAdoptFredPrice = async (trade) => {
@@ -1402,7 +1404,7 @@ export default function App() {
                       <td data-label="類型"><span className={`trade-side ${trade.side === 'sell' ? 'trade-side--sell' : 'trade-side--buy'}`}>{trade.side === 'sell' ? '賣空' : '買入'}</span><span className={`treasury-badge treasury-badge--${trade.type}`}>{TREASURY_TYPE_LABELS[trade.type] || trade.type}</span>{isUnsupported && <div className="cell-note value-loss">暫不支援計算</div>}{isMaturedBond && <div className="cell-note is-warning">已到期</div>}{trade.status === 'closed' && (isClosePending(trade, todayObj) ? <div className="cell-note is-warning">待交收（{trade.closeDate}）</div> : <div className="cell-note">已平倉（{trade.closeDate}）</div>)}</td>
                       <td data-label="面值" className="num">${faceValue.toLocaleString()}</td><td data-label="成本淨價" className="num">{formatPrice(cleanPrice)}</td>
                       {ledgerSubTab === 'active' ? (
-                        <><td data-label="市場淨價" className="num">{editingPriceId === trade.id ? (<div className="price-editor"><input aria-label="新市場價格" type="number" step="any" value={newPrice} onChange={e=>setNewPrice(e.target.value)} onKeyDown={(e)=>{ if (e.key === 'Escape') setEditingPriceId(null); else if (e.key === 'Enter') handleUpdatePrice(trade.id); }}/><button type="button" onClick={()=>handleUpdatePrice(trade.id)} className="link-button">儲存</button><button type="button" onClick={()=>setEditingPriceId(null)} className="link-button">取消</button></div>) : (<div><button type="button" className="price-button" onClick={()=>{setEditingPriceId(trade.id); setNewPrice(marketPrice);}}>{formatPrice(marketPrice)} <Edit2 size={13}/></button>{isCouponTreasury(trade) && <div className="cell-note">應計利息 {accruedInterestPer100.toFixed(3)} · <span className="nowrap">全價 {dirtyPrice.toFixed(3)}</span></div>}<div className={`cell-note ${priceIsStale ? 'is-warning' : ''}`}>{priceAsOf ? `${isFredPriced ? 'FRED 自動 · 觀察日' : '報價日'} ${priceAsOf}` : '報價日未記錄'}{priceAsOf && priceAgeDays > 0 && <span className="nowrap">（{priceAgeDays} 日前）</span>}</div></div>)}</td><td data-label="FRED 理論淨價" className="num"><div>{Number.isFinite(fredEstimatedPrice) && fredEstimatedPrice > 0 ? fredEstimatedPrice.toFixed(3) : '--'}</div>{fredEstimateIsCurrent && <div className="cell-note">觀察日 {trade.fredEstimatedAt}</div>}{canAdoptFredPrice && <button type="button" onClick={() => handleAdoptFredPrice(trade)} title="以 FRED 理論淨價作為自訂市場淨價，報價日為 FRED 觀察日" className="link-button">採用為市場價</button>}</td><td data-label="損益" className={`num cell-pnl ${pnl == null ? '' : pnl>=0?'value-gain':'value-loss'}`}>{pnl == null ? '--' : formatSignedUsd(pnl)}</td></>
+                        <><td data-label="市場淨價" className="num">{priceEdit?.id === trade.id ? (<div className="price-editor"><input aria-label="新市場價格" type="number" step="any" value={priceEdit.value} onChange={(e)=>setPriceEdit({ id: trade.id, value: e.target.value })} onKeyDown={(e)=>{ if (e.key === 'Escape') setPriceEdit(null); else if (e.key === 'Enter') handleUpdatePrice(); }}/><button type="button" onClick={()=>handleUpdatePrice()} className="link-button">儲存</button><button type="button" onClick={()=>setPriceEdit(null)} className="link-button">取消</button></div>) : (<div><button type="button" className="price-button" onClick={()=>setPriceEdit({ id: trade.id, value: marketPrice })}>{formatPrice(marketPrice)} <Edit2 size={13}/></button>{isCouponTreasury(trade) && <div className="cell-note">應計利息 {accruedInterestPer100.toFixed(3)} · <span className="nowrap">全價 {dirtyPrice.toFixed(3)}</span></div>}<div className={`cell-note ${priceIsStale ? 'is-warning' : ''}`}>{priceAsOf ? `${isFredPriced ? 'FRED 自動 · 觀察日' : '報價日'} ${priceAsOf}` : '報價日未記錄'}{priceAsOf && priceAgeDays > 0 && <span className="nowrap">（{priceAgeDays} 日前）</span>}</div></div>)}</td><td data-label="FRED 理論淨價" className="num"><div>{Number.isFinite(fredEstimatedPrice) && fredEstimatedPrice > 0 ? fredEstimatedPrice.toFixed(3) : '--'}</div>{fredEstimateIsCurrent && <div className="cell-note">觀察日 {trade.fredEstimatedAt}</div>}{canAdoptFredPrice && <button type="button" onClick={() => handleAdoptFredPrice(trade)} title="以 FRED 理論淨價作為自訂市場淨價，報價日為 FRED 觀察日" className="link-button">採用為市場價</button>}</td><td data-label="損益" className={`num cell-pnl ${pnl == null ? '' : pnl>=0?'value-gain':'value-loss'}`}>{pnl == null ? '--' : formatSignedUsd(pnl)}</td></>
                       ) : (
                         <><td data-label="平倉價" className="num">{trade.status === 'closed' ? formatPrice(closePrice) : '100.000（面值）'}</td><td data-label="損益" className={`num cell-pnl ${pnl == null ? '' : pnl>=0?'value-gain':'value-loss'}`}>{pnl == null ? '--' : formatSignedUsd(pnl)}</td></>
                       )}

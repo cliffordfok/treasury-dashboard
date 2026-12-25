@@ -744,9 +744,10 @@ export default function App() {
       priceUpdatedAt: ytmForm.tradeDate,
       status: 'active',
     });
-    if (!await submitOnce('calculator', () => createTradeInDB(tradeData), `加入帳本（${tradeData.cusip}）`)) return;
     setLedgerSubTab('active');
-    setActiveTab('trades');
+    if (!await submitOnce('calculator', () => createTradeInDB(tradeData), `加入帳本（${tradeData.cusip}）`)) return;
+    // The save may finish after the user has moved on to another tab.
+    setActiveTab((tab) => (tab === 'ytm' ? 'trades' : tab));
   };
 
   const handleDeleteTrade = async (trade) => {

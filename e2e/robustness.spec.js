@@ -234,4 +234,9 @@ test('leaves the trade form usable while the calculator is still saving', async 
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(tradeRow(page, 'FROMCALC')).toHaveCount(1);
+
+  // The save finishing in the background must not move the user.
+  await page.getByRole('tab', { name: /債券分析/ }).click();
+  await page.waitForTimeout(6000);
+  await expect(page.getByText('美債組合市值')).toBeVisible();
 });

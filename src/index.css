@@ -864,7 +864,8 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
   gap: 8px;
 }
 
-.price-editor input { width: 104px; height: 40px; padding: 0 8px; text-align: right; }
+.price-editor .link-button { flex: none; }
+.price-editor input { width: 128px; height: 40px; padding: 0 8px; text-align: right; }
 
 .cell-actions > div { display: flex; justify-content: flex-end; margin-block: -10px; }
 .data-table th:last-child { text-align: right; }
@@ -1008,7 +1009,8 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
   .data-table td.table-empty { grid-column: 1 / -1; padding-block: 32px; }
   .data-table td.cell-actions { grid-column: 3; align-self: end; }
   .data-table .cell-actions > div { margin: -4px -12px -8px 0; }
-  .price-editor { justify-content: flex-start; }
+  .price-editor { flex-wrap: wrap; justify-content: flex-start; gap: 8px 20px; }
+  .price-editor input { flex: 0 1 100%; }
 }
 
 @media (max-width: 767px) {

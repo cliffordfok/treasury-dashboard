@@ -114,25 +114,28 @@ test('shows the rest of the dashboard when the chart cannot load', async ({ page
   await expect(page.getByText('美債組合市值')).toBeVisible();
 });
 
-test('retries the securities list without replacing terms typed by hand', async ({ page }) => {
-  await openApp(page, { securities: null });
-  await signIn(page, uniqueUid());
-  await openLedger(page);
-  await page.getByRole('button', { name: '新增交易' }).click();
-  await page.locator('#trade-cusip').fill(KNOWN_NOTE.cusip);
-  await expect(page.getByText('暫時未能載入財政部國債資料')).toBeVisible();
-  await page.locator('#trade-maturity-date').fill(isoDate(900));
-  // Correcting the CUSIP afterwards must not make the typed terms look untouched.
-  await page.locator('#trade-cusip').fill('91282');
-  await page.locator('#trade-cusip').fill(KNOWN_NOTE.cusip);
+for (const order of ['before', 'after']) {
+  test(`retries the securities list without replacing terms typed ${order} the CUSIP`, async ({ page }) => {
+    await openApp(page, { securities: null });
+    await signIn(page, uniqueUid());
+    await openLedger(page);
+    await page.getByRole('button', { name: '新增交易' }).click();
+    // Terms may be typed before the CUSIP, after it, or before it is corrected.
+    if (order === 'before') await page.locator('#trade-maturity-date').fill(isoDate(900));
+    await page.locator('#trade-cusip').fill(KNOWN_NOTE.cusip);
+    await expect(page.getByText('暫時未能載入財政部國債資料')).toBeVisible();
+    if (order === 'after') await page.locator('#trade-maturity-date').fill(isoDate(900));
+    await page.locator('#trade-cusip').fill('91282');
+    await page.locator('#trade-cusip').fill(KNOWN_NOTE.cusip);
 
-  await page.route('**/treasury-securities.json*', (route) => route.fulfill({ json: makeSecuritiesFeed() }));
-  await page.context().setOffline(true);
-  await expect(page.getByText('離線模式')).toBeVisible();
-  await page.context().setOffline(false);
-  await expect(page.getByRole('button', { name: '帶入條款' })).toBeVisible();
-  await expect(page.locator('#trade-maturity-date')).toHaveValue(isoDate(900));
-});
+    await page.route('**/treasury-securities.json*', (route) => route.fulfill({ json: makeSecuritiesFeed() }));
+    await page.context().setOffline(true);
+    await expect(page.getByText('離線模式')).toBeVisible();
+    await page.context().setOffline(false);
+    await expect(page.getByRole('button', { name: '帶入條款' })).toBeVisible();
+    await expect(page.locator('#trade-maturity-date')).toHaveValue(isoDate(900));
+  });
+}
 
 test('keeps the form open when an entry is outside the server limits', async ({ page }) => {
   const { dialogs } = await setupLedger(page);

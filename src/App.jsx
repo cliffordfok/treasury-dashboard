@@ -269,11 +269,13 @@ export default function App() {
     setIsCloseModalOpen(false);
     closeTradeForm();
   }, [closeTradeForm]);
-  // Forms whose CUSIP was typed before the list arrived, as they stood when it was
-  // first typed; filled once it loads unless the user has entered terms since.
-  const pendingCusipFormsRef = useRef(new Map());
+  // Forms whose CUSIP was typed before the list arrived; filled once it loads,
+  // but only while they still hold the terms they were opened with.
+  const pendingCusipFormsRef = useRef(new Set());
+  const openedTradeFormRef = useRef(defaultForm);
   const openTradeForm = (form, tradeId = null) => {
     pendingCusipFormsRef.current.delete('trade');
+    openedTradeFormRef.current = form;
     setFormData(form);
     setEditingTradeId(tradeId);
     setIsFormOpen(true);
@@ -407,11 +409,11 @@ export default function App() {
         if (!isCurrent) return;
         securitiesIndexRef.current = index;
         const pending = pendingCusipFormsRef.current;
-        const fillIfUnchanged = (typed) => (form) => (
-          AUTO_FILLED_FIELDS.every((field) => form[field] === typed[field]) ? fillTermsFromIndex(form, index) : form
+        const fillIfUntouched = (opened) => (form) => (
+          AUTO_FILLED_FIELDS.every((field) => form[field] === opened[field]) ? fillTermsFromIndex(form, index) : form
         );
-        if (pending.has('trade')) setFormData(fillIfUnchanged(pending.get('trade')));
-        if (pending.has('ytm')) setYtmForm(fillIfUnchanged(pending.get('ytm')));
+        if (pending.has('trade')) setFormData(fillIfUntouched(openedTradeFormRef.current));
+        if (pending.has('ytm')) setYtmForm(fillIfUntouched(defaultYtmForm));
         pending.clear();
         setSecuritiesIndex(index);
         setSecuritiesStatus('ready');
@@ -429,8 +431,7 @@ export default function App() {
   // Typing a known CUSIP fills in the bond's official terms.
   const withCusipTerms = (formKey, form) => {
     const index = securitiesIndexRef.current;
-    const pending = pendingCusipFormsRef.current;
-    if (!index && !pending.has(formKey)) pending.set(formKey, form);
+    if (!index) pendingCusipFormsRef.current.add(formKey);
     return fillTermsFromIndex(form, index);
   };
 

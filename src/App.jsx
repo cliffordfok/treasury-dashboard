@@ -169,7 +169,7 @@ const fillTermsFromIndex = (form, index) => {
   return security ? { ...form, ...securityToTradeTerms(security) } : form;
 };
 
-const AUTO_FILLED_FIELDS = ['cusip', 'type', 'maturityDate', 'couponRate', 'couponFrequency'];
+const AUTO_FILLED_FIELDS = ['type', 'maturityDate', 'couponRate', 'couponFrequency'];
 
 const looksLikeCusip = (value) => /^[0-9A-Z*@#]{9}$/.test(normalizeCusip(value));
 
@@ -218,7 +218,7 @@ export default function App() {
   const [deletedTrades, setDeletedTrades] = useState([]);
   const [isDbReady, setIsDbReady] = useState(false);
   const [dbError, setDbError] = useState('');
-  const [writeError, setWriteError] = useState('');
+  const [writeErrors, setWriteErrors] = useState([]);
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [pendingWriteCount, setPendingWriteCount] = useState(0);
   const [securitiesIndex, setSecuritiesIndex] = useState(null);
@@ -269,10 +269,17 @@ export default function App() {
     setIsCloseModalOpen(false);
     closeTradeForm();
   }, [closeTradeForm]);
-  const openNewTradeForm = () => {
-    setFormData(defaultForm);
-    setEditingTradeId(null);
+  // Forms whose CUSIP was typed before the list arrived, as they stood when it was
+  // first typed; filled once it loads unless the user has entered terms since.
+  const pendingCusipFormsRef = useRef(new Map());
+  const openTradeForm = (form, tradeId = null) => {
+    pendingCusipFormsRef.current.delete('trade');
+    setFormData(form);
+    setEditingTradeId(tradeId);
     setIsFormOpen(true);
+  };
+  const openNewTradeForm = () => {
+    openTradeForm(defaultForm);
   };
 
   useEffect(() => {
@@ -356,7 +363,8 @@ export default function App() {
     // so an unreachable server must not leave the form open as if nothing was saved.
     const reportLateFailure = () => pending.catch((error) => {
       console.error(`${actionLabel}未能同步：`, error);
-      setWriteError(`較早前的「${actionLabel}」未能同步，伺服器沒有接受這項變更。${describeFirestoreError(error)}`);
+      const message = `較早前的「${actionLabel}」未能同步，伺服器沒有接受這項變更。${describeFirestoreError(error)}`;
+      setWriteErrors((current) => [...current, message]);
     });
     if (!navigator.onLine) {
       reportLateFailure();
@@ -386,9 +394,6 @@ export default function App() {
 
   // The CUSIP list is only needed while entering a trade, so load it on demand.
   const needsSecurities = isFormOpen || activeTab === 'ytm';
-  // Forms whose CUSIP was typed before the list arrived, as they stood at that
-  // point; filled once it loads unless the user has changed the terms since.
-  const pendingCusipFormsRef = useRef(new Map());
   // Readable by input handlers as soon as the list arrives, before the next render.
   const securitiesIndexRef = useRef(null);
   useEffect(() => {
@@ -424,7 +429,8 @@ export default function App() {
   // Typing a known CUSIP fills in the bond's official terms.
   const withCusipTerms = (formKey, form) => {
     const index = securitiesIndexRef.current;
-    if (!index) pendingCusipFormsRef.current.set(formKey, form);
+    const pending = pendingCusipFormsRef.current;
+    if (!index && !pending.has(formKey)) pending.set(formKey, form);
     return fillTermsFromIndex(form, index);
   };
 
@@ -467,7 +473,7 @@ export default function App() {
         setDeletedTrades([]);
         setIsDbReady(false);
         setDbError('');
-        setWriteError('');
+        setWriteErrors([]);
         setPendingWriteCount(0);
       }
       setAuthLoading(false);
@@ -1219,7 +1225,7 @@ export default function App() {
               <h2>買入前 YTM 試算器</h2>
               <p className="panel-subtitle">買入美債前，估算未計及已計入手續費後的到期收益率。</p>
             </div>
-            <button onClick={() => setYtmForm(defaultYtmForm)} className="secondary-button">重設</button>
+            <button onClick={() => { pendingCusipFormsRef.current.delete('ytm'); setYtmForm(defaultYtmForm); }} className="secondary-button">重設</button>
           </div>
 
           <div className="calculator-grid">
@@ -1410,7 +1416,7 @@ export default function App() {
                       ) : (
                         <><td data-label="平倉價" className="num">{trade.status === 'closed' ? formatPrice(closePrice) : '100.000（面值）'}</td><td data-label="損益" className={`num cell-pnl ${pnl == null ? '' : pnl>=0?'value-gain':'value-loss'}`}>{pnl == null ? '--' : formatSignedUsd(pnl)}</td></>
                       )}
-                      <td data-label="操作" className="cell-actions"><div><button aria-label="編輯交易" title="編輯交易" onClick={()=>{setFormData(trade); setEditingTradeId(trade.id); setIsFormOpen(true);}} className="icon-button"><Edit2 size={18} /></button>{ledgerSubTab === 'active' && <button aria-label="平倉" onClick={()=>{setClosingTradeId(trade.id); setCloseData({ closeDate: formatDateOnly(new Date()), closePrice: trade.currentMarketPrice, closeCommission: 0, closeAccruedInterestPer100: '' }); setIsCloseModalOpen(true);}} className="icon-button" title="平倉"><LogOut size={18} /></button>}<button aria-label="移至回收桶" title="移至回收桶" onClick={() => handleDeleteTrade(trade)} className="icon-button icon-button--danger"><Trash2 size={18} /></button></div></td>
+                      <td data-label="操作" className="cell-actions"><div><button aria-label="編輯交易" title="編輯交易" onClick={() => openTradeForm(trade, trade.id)} className="icon-button"><Edit2 size={18} /></button>{ledgerSubTab === 'active' && <button aria-label="平倉" onClick={()=>{setClosingTradeId(trade.id); setCloseData({ closeDate: formatDateOnly(new Date()), closePrice: trade.currentMarketPrice, closeCommission: 0, closeAccruedInterestPer100: '' }); setIsCloseModalOpen(true);}} className="icon-button" title="平倉"><LogOut size={18} /></button>}<button aria-label="移至回收桶" title="移至回收桶" onClick={() => handleDeleteTrade(trade)} className="icon-button icon-button--danger"><Trash2 size={18} /></button></div></td>
                     </tr>
                   );
                 })}
@@ -1465,11 +1471,11 @@ export default function App() {
             <span>正在同步 {pendingWriteCount} 項變更…</span>
           </div>
         )}
-        {writeError && (
+        {writeErrors.length > 0 && (
           <div role="alert" className="status-banner status-banner--danger">
             <AlertCircle size={17} />
-            <span>{writeError}</span>
-            <button type="button" onClick={() => setWriteError('')} aria-label="關閉提示" className="banner-dismiss"><X size={15} /></button>
+            <div>{writeErrors.map((message, index) => <p key={index}>{message}</p>)}</div>
+            <button type="button" onClick={() => setWriteErrors([])} aria-label="關閉提示" className="banner-dismiss"><X size={15} /></button>
           </div>
         )}
         {stalePriceTrades.length > 0 && (

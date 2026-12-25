@@ -7,6 +7,7 @@ import {
   makeSecuritiesFeed,
   openApp,
   readStoredTrade,
+  removeStoredTrade,
   setupLedger,
   signIn,
   tradeRow,
@@ -121,6 +122,9 @@ test('retries the securities list without replacing terms typed by hand', async 
   await page.locator('#trade-cusip').fill(KNOWN_NOTE.cusip);
   await expect(page.getByText('暫時未能載入財政部國債資料')).toBeVisible();
   await page.locator('#trade-maturity-date').fill(isoDate(900));
+  // Correcting the CUSIP afterwards must not make the typed terms look untouched.
+  await page.locator('#trade-cusip').fill('91282');
+  await page.locator('#trade-cusip').fill(KNOWN_NOTE.cusip);
 
   await page.route('**/treasury-securities.json*', (route) => route.fulfill({ json: makeSecuritiesFeed() }));
   await page.context().setOffline(true);
@@ -191,4 +195,21 @@ test('fills the terms after reconnecting even if the first request hangs', async
   hanging = false;
   await page.context().setOffline(false);
   await expect(page.locator('#trade-maturity-date')).toHaveValue(KNOWN_NOTE.maturityDate);
+});
+
+test('reports every change the server refuses late', async ({ page }) => {
+  const { uid } = await setupLedger(page);
+  await openLedger(page);
+  await page.context().setOffline(true);
+  await expect(page.getByText('離線模式')).toBeVisible();
+  await updateMarketPrice(tradeRow(page, '91282NOTE'), 99);
+  await updateMarketPrice(tradeRow(page, '912797STALE'), 97);
+  await expect(page.getByRole('status').filter({ hasText: '2 項待同步' })).toBeVisible();
+  // Take both trades away on the server, so the queued updates are refused.
+  await removeStoredTrade(uid, 'note-fresh');
+  await removeStoredTrade(uid, 'bill-stale');
+  await page.context().setOffline(false);
+  const banner = page.getByRole('alert');
+  await expect(banner).toContainText('91282NOTE', { timeout: 30_000 });
+  await expect(banner).toContainText('912797STALE');
 });

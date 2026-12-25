@@ -335,7 +335,7 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 }
 
 .status-banner > svg { flex: none; }
-.status-banner > span { flex: 1; }
+.status-banner > :is(span, div) { flex: 1; }
 .status-banner .link-button { flex: none; min-height: 32px; color: inherit; }
 .status-banner--warning { background: var(--notice); color: var(--notice-ink); }
 .status-banner--danger { background: var(--alert); color: var(--alert-ink); }

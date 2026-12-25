@@ -104,6 +104,12 @@ const documentUrl = (uid, tradeId) => (
 );
 
 // Reads and writes the emulator directly, as another device or an admin would.
+// Removes a trade behind the app's back; the emulator's owner token skips the rules.
+export async function removeStoredTrade(uid, tradeId) {
+  const response = await fetch(documentUrl(uid, tradeId), { method: 'DELETE', headers: { Authorization: 'Bearer owner' } });
+  if (!response.ok) throw new Error(`Firestore REST delete failed: ${response.status}`);
+}
+
 export async function readStoredTrade(uid, tradeId) {
   const response = await fetch(documentUrl(uid, tradeId), { headers: { Authorization: 'Bearer owner' } });
   if (!response.ok) throw new Error(`Firestore REST read failed: ${response.status}`);

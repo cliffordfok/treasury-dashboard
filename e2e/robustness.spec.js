@@ -218,3 +218,20 @@ test('reports every change the server refuses late', async ({ page }) => {
   await expect(banner).toContainText('91282NOTE', { timeout: 30_000 });
   await expect(banner).toContainText('912797STALE');
 });
+
+test('leaves the trade form usable while the calculator is still saving', async ({ page }) => {
+  await setupLedger(page);
+  await page.getByRole('tab', { name: /試算/ }).click();
+  await page.locator('#ytm-cusip').fill('FROMCALC');
+  await page.locator('#ytm-maturity-date').fill(isoDate(700));
+  await page.route(`${FIRESTORE_EMULATOR}/**`, (route) => route.abort());
+  const add = page.getByRole('button', { name: '加入債券帳本' });
+  await add.click();
+  await expect(add).toBeDisabled();
+  await openLedger(page);
+  await page.getByRole('button', { name: '新增交易' }).click();
+  await page.locator('#trade-cusip').fill('SECOND');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(tradeRow(page, 'FROMCALC')).toHaveCount(1);
+});

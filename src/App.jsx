@@ -238,8 +238,9 @@ export default function App() {
   const [priceEdit, setPriceEdit] = useState(null); // { id, value } of the market price being edited
 
   // One form submission at a time: a second click must not record the trade twice.
-  const isSubmittingRef = useRef(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  // The dialogs and the calculator are locked separately, as one can open while the other saves.
+  const submittingRef = useRef({ dialog: false, calculator: false });
+  const [submitting, setSubmitting] = useState({ dialog: false, calculator: false });
 
   // --- FRED Yield Curve ---
   const [yieldCurve, setYieldCurve] = useState(null);
@@ -265,7 +266,7 @@ export default function App() {
   }, []);
   // Dismissing waits for a save in progress, which closes the dialog itself.
   const dismissDialog = useCallback(() => {
-    if (isSubmittingRef.current) return;
+    if (submittingRef.current.dialog) return;
     setIsCloseModalOpen(false);
     closeTradeForm();
   }, [closeTradeForm]);
@@ -382,15 +383,17 @@ export default function App() {
     }
   }, []);
 
-  const submitOnce = async (write, actionLabel) => {
-    if (isSubmittingRef.current) return false;
-    isSubmittingRef.current = true;
-    setIsSubmitting(true);
+  const submitOnce = async (form, write, actionLabel) => {
+    if (submittingRef.current[form]) return false;
+    const setLocked = (locked) => {
+      submittingRef.current[form] = locked;
+      setSubmitting((current) => ({ ...current, [form]: locked }));
+    };
+    setLocked(true);
     try {
       return await runWrite(write, actionLabel);
     } finally {
-      isSubmittingRef.current = false;
-      setIsSubmitting(false);
+      setLocked(false);
     }
   };
 
@@ -741,7 +744,7 @@ export default function App() {
       priceUpdatedAt: ytmForm.tradeDate,
       status: 'active',
     });
-    if (!await submitOnce(() => createTradeInDB(tradeData), `加入帳本（${tradeData.cusip}）`)) return;
+    if (!await submitOnce('calculator', () => createTradeInDB(tradeData), `加入帳本（${tradeData.cusip}）`)) return;
     setLedgerSubTab('active');
     setActiveTab('trades');
   };
@@ -799,8 +802,8 @@ export default function App() {
     const formFields = pickFields(formData, TRADE_FORM_FIELDS);
     const saveLabel = `儲存交易（${formFields.cusip}）`;
     const saved = existingTrade
-      ? await submitOnce(() => updateTradeInDB(existingTrade, applyTradeFormEdit(existingTrade, formFields)), saveLabel)
-      : await submitOnce(() => {
+      ? await submitOnce('dialog', () => updateTradeInDB(existingTrade, applyTradeFormEdit(existingTrade, formFields)), saveLabel)
+      : await submitOnce('dialog', () => {
         const newTrade = normalizeTradeForStorage({ ...formFields, id: makeTradeId(), status: 'active' });
         return createTradeInDB({ ...newTrade, currentMarketPrice: newTrade.cleanPrice, priceUpdatedAt: newTrade.tradeDate });
       }, saveLabel);
@@ -833,7 +836,7 @@ export default function App() {
       currentMarketPrice: closeData.closePrice,
       priceUpdatedAt: closeData.closeDate,
     };
-    if (!await submitOnce(() => updateTradeInDB(trade, closedTrade), `平倉（${trade.cusip}）`)) return;
+    if (!await submitOnce('dialog', () => updateTradeInDB(trade, closedTrade), `平倉（${trade.cusip}）`)) return;
     setIsCloseModalOpen(false);
   };
 
@@ -1328,7 +1331,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleAddYtmToLedger}
-                    disabled={isSubmitting}
+                    disabled={submitting.calculator}
                     className="primary-button"
                   >
                     <Plus size={16} /> 加入債券帳本
@@ -1502,8 +1505,8 @@ export default function App() {
       {isFormOpen && (
         <div className="modal-backdrop">
           <div ref={tradeDialogRef} role="dialog" aria-modal="true" aria-labelledby="trade-dialog-title" className="modal-panel">
-            <div className="modal-header"><h2 id="trade-dialog-title">{editingTradeId ? '編輯交易' : '新增債券交易'}</h2><button onClick={dismissDialog} disabled={isSubmitting} className="icon-button" aria-label="關閉"><X size={20} /></button></div>
-            <div className="modal-body"><fieldset disabled={isSubmitting}>
+            <div className="modal-header"><h2 id="trade-dialog-title">{editingTradeId ? '編輯交易' : '新增債券交易'}</h2><button onClick={dismissDialog} disabled={submitting.dialog} className="icon-button" aria-label="關閉"><X size={20} /></button></div>
+            <div className="modal-body"><fieldset disabled={submitting.dialog}>
               <form id="tradeForm" onSubmit={handleSaveTrade}>
                   <div className="field-grid">
                     <div className="field-wide">
@@ -1561,7 +1564,7 @@ export default function App() {
                 </div>
               )}
             </fieldset></div>
-            <div className="modal-footer"><button onClick={dismissDialog} disabled={isSubmitting} className="secondary-button">取消</button><button type="submit" form="tradeForm" disabled={isSubmitting} className="primary-button">儲存交易</button></div>
+            <div className="modal-footer"><button onClick={dismissDialog} disabled={submitting.dialog} className="secondary-button">取消</button><button type="submit" form="tradeForm" disabled={submitting.dialog} className="primary-button">儲存交易</button></div>
           </div>
         </div>
       )}
@@ -1571,14 +1574,14 @@ export default function App() {
         <div className="modal-backdrop">
           <div ref={closeDialogRef} role="dialog" aria-modal="true" aria-labelledby="close-dialog-title" className="modal-panel">
             <div className="modal-header"><h2 id="close-dialog-title">平倉結算</h2></div>
-            <form id="closeForm" onSubmit={handleClosePosition} className="modal-body"><fieldset disabled={isSubmitting} className="field-stack">
+            <form id="closeForm" onSubmit={handleClosePosition} className="modal-body"><fieldset disabled={submitting.dialog} className="field-stack">
               <p>平倉後，該筆債券會移入「已結算」，利潤會按全價（淨價加應計利息）鎖定，並於交收日計入已實現利潤。</p>
               <div><label htmlFor="close-date" className="field-label">賣出／平倉交收日</label><input id="close-date" required type="date" value={closeData.closeDate} onChange={(e)=>setCloseData({...closeData, closeDate: e.target.value})} /></div>
               <div><label htmlFor="close-price" className="field-label">成交淨價</label><input id="close-price" required type="number" step="any" value={closeData.closePrice} onChange={(e)=>setCloseData({...closeData, closePrice: e.target.value})} /></div>
               {isCouponTreasury(trades.find((trade) => trade.id === closingTradeId)) && <div><label htmlFor="close-accrued-interest" className="field-label">每 100 元面值的平倉應計利息（可選）</label><input id="close-accrued-interest" type="number" min="0" step="any" value={closeData.closeAccruedInterestPer100} onChange={(e)=>setCloseData({...closeData, closeAccruedInterestPer100: e.target.value})} placeholder="自動計算" /></div>}
               <div><label htmlFor="close-commission" className="field-label">平倉手續費（美元）</label><input id="close-commission" type="number" step="0.01" value={closeData.closeCommission} onChange={(e)=>setCloseData({...closeData, closeCommission: e.target.value})} /></div>
             </fieldset></form>
-            <div className="modal-footer"><button onClick={dismissDialog} disabled={isSubmitting} className="secondary-button">取消</button><button type="submit" form="closeForm" disabled={isSubmitting} className="primary-button">確認平倉</button></div>
+            <div className="modal-footer"><button onClick={dismissDialog} disabled={submitting.dialog} className="secondary-button">取消</button><button type="submit" form="closeForm" disabled={submitting.dialog} className="primary-button">確認平倉</button></div>
           </div>
         </div>
       )}

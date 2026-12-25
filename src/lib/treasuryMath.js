@@ -144,6 +144,18 @@ export const calculateAccruedInterestPer100 = (trade, settlementDate) => {
   return (couponRate / frequency) * (daysAccrued / daysInPeriod);
 };
 
+// A close recorded ahead of its settlement date is agreed but not yet settled.
+export const isClosePending = (trade, valuationDate) => (
+  trade?.status === 'closed' && calculateForwardDaysBetween(valuationDate, trade.closeDate) > 0
+);
+
+// Blank means "calculate it"; anything else must be a non-negative number.
+export const isValidAccruedInterestInput = (value) => {
+  if (value === undefined || value === null || String(value).trim() === '') return true;
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0;
+};
+
 const getStoredAccruedInterest = (value) => {
   if (value === undefined || value === null || String(value).trim() === '') return null;
   const number = Number(value);
@@ -280,23 +292,12 @@ export const getTBillPriceFromInvestmentYield = (investmentYieldPercent, days, v
   return denominator > 0 ? 100 / denominator : null;
 };
 
-export const yieldToPrice = (trade, marketYieldPercent, valuationDate) => {
-  if (!isSupportedTreasuryType(trade) || !Number.isFinite(marketYieldPercent)) return null;
-  const maturityDate = toDateAtMidnight(trade.maturityDate);
-  const valuation = toDateAtMidnight(valuationDate);
-  const daysToMaturity = calculateForwardDaysBetween(valuation, maturityDate);
-  if (!maturityDate || !valuation || !daysToMaturity || daysToMaturity <= 0) return null;
-
-  const yieldDecimal = marketYieldPercent / 100;
-  if (trade.type === 't-bill') {
-    return getTBillPriceFromInvestmentYield(marketYieldPercent, daysToMaturity, valuation);
-  }
-  if (!isCouponTreasury(trade)) return null;
-
+// Returns a function from yield (percent) to full price for one settlement date.
+// The coupon schedule does not depend on the yield, so it is worked out once here
+// rather than on every step of the yield search.
+const createCouponPricer = (trade, valuation) => {
   const frequency = Number(trade.couponFrequency) || 2;
   const couponPerPeriod = (Number(trade.couponRate) || 0) / frequency;
-  const yieldPerPeriod = yieldDecimal / frequency;
-  if (yieldPerPeriod <= -1) return null;
 
   // Street convention: discount in whole coupon periods, with the first one
   // pro-rated by its actual length (DSC / E) rather than a fixed 365.25 / f days.
@@ -308,49 +309,68 @@ export const yieldToPrice = (trade, marketYieldPercent, valuationDate) => {
   if (remainingPayments === 0 || !daysInPeriod || daysInPeriod <= 0) return null;
   const firstPeriodFraction = daysToNextCoupon / daysInPeriod;
 
-  // In the final coupon period the market quotes a simple (money-market) yield.
-  if (remainingPayments === 1) {
-    const discount = 1 + (yieldPerPeriod * firstPeriodFraction);
-    return discount > 0 ? (100 + couponPerPeriod) / discount : null;
-  }
+  return (marketYieldPercent) => {
+    const yieldPerPeriod = marketYieldPercent / 100 / frequency;
+    if (yieldPerPeriod <= -1) return null;
 
-  let price = 0;
-  for (let period = 0; period < remainingPayments; period += 1) {
-    price += couponPerPeriod / Math.pow(1 + yieldPerPeriod, firstPeriodFraction + period);
+    // In the final coupon period the market quotes a simple (money-market) yield.
+    if (remainingPayments === 1) {
+      const discount = 1 + (yieldPerPeriod * firstPeriodFraction);
+      return discount > 0 ? (100 + couponPerPeriod) / discount : null;
+    }
+
+    let price = 0;
+    for (let period = 0; period < remainingPayments; period += 1) {
+      price += couponPerPeriod / Math.pow(1 + yieldPerPeriod, firstPeriodFraction + period);
+    }
+    price += 100 / Math.pow(1 + yieldPerPeriod, firstPeriodFraction + remainingPayments - 1);
+    return price;
+  };
+};
+
+export const yieldToPrice = (trade, marketYieldPercent, valuationDate) => {
+  if (!isSupportedTreasuryType(trade) || !Number.isFinite(marketYieldPercent)) return null;
+  const valuation = toDateAtMidnight(valuationDate);
+  const daysToMaturity = calculateForwardDaysBetween(valuation, trade.maturityDate);
+  if (!valuation || !daysToMaturity || daysToMaturity <= 0) return null;
+  if (trade.type === 't-bill') {
+    return getTBillPriceFromInvestmentYield(marketYieldPercent, daysToMaturity, valuation);
   }
-  price += 100 / Math.pow(1 + yieldPerPeriod, firstPeriodFraction + remainingPayments - 1);
-  return price;
+  return createCouponPricer(trade, valuation)?.(marketYieldPercent) ?? null;
 };
 
 export const solveYTMFromPrice = (trade, targetPrice, valuationDate) => {
   if (!isSupportedTreasuryType(trade) || !Number.isFinite(targetPrice) || targetPrice <= 0) return null;
-  const daysToMaturity = calculateForwardDaysBetween(valuationDate, trade.maturityDate);
+  const valuation = toDateAtMidnight(valuationDate);
+  const daysToMaturity = calculateForwardDaysBetween(valuation, trade.maturityDate);
   if (!daysToMaturity || daysToMaturity <= 0) return null;
   if (trade.type === 't-bill') {
-    return getTBillInvestmentYield(targetPrice, daysToMaturity, valuationDate);
+    return getTBillInvestmentYield(targetPrice, daysToMaturity, valuation);
   }
 
+  const priceAt = createCouponPricer(trade, valuation);
+  if (!priceAt) return null;
   let low = -50;
   let high = 100;
-  let lowPrice = yieldToPrice(trade, low, valuationDate);
-  let highPrice = yieldToPrice(trade, high, valuationDate);
+  let lowPrice = priceAt(low);
+  let highPrice = priceAt(high);
   if (lowPrice == null || highPrice == null) return null;
 
   while (lowPrice < targetPrice && low > -95) {
     low -= 25;
-    lowPrice = yieldToPrice(trade, low, valuationDate);
+    lowPrice = priceAt(low);
     if (lowPrice == null) return null;
   }
   while (highPrice > targetPrice && high < 500) {
     high += 100;
-    highPrice = yieldToPrice(trade, high, valuationDate);
+    highPrice = priceAt(high);
     if (highPrice == null) return null;
   }
   if (targetPrice > lowPrice || targetPrice < highPrice) return null;
 
   for (let index = 0; index < 80; index += 1) {
     const mid = (low + high) / 2;
-    const price = yieldToPrice(trade, mid, valuationDate);
+    const price = priceAt(mid);
     if (price == null) return null;
     if (price > targetPrice) low = mid;
     else high = mid;

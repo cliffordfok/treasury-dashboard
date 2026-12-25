@@ -6,6 +6,7 @@ import {
   calculateMaturedTradePricePnl,
   getDirtyPrice,
   getTradeYTM,
+  isClosePending,
   isCouponTreasury,
 } from './treasuryMath.js';
 
@@ -37,7 +38,20 @@ export const calculatePortfolioMetrics = ({
   let grossYieldExposure = 0;
 
   let totalRealizedPnL = receivedCoupons.reduce((total, coupon) => total + coupon.amount, 0);
-  closedTrades.forEach((trade) => { totalRealizedPnL += calculateClosedTradePricePnl(trade) ?? 0; });
+  // A close is realized on its settlement date; until then its locked-in result
+  // stays unrealized, so the overall profit is the same before and after.
+  let pendingCloseCount = 0;
+  let pendingClosePnL = 0;
+  closedTrades.forEach((trade) => {
+    const pnl = calculateClosedTradePricePnl(trade) ?? 0;
+    if (isClosePending(trade, valuationDate)) {
+      pendingCloseCount += 1;
+      pendingClosePnL += pnl;
+    } else {
+      totalRealizedPnL += pnl;
+    }
+  });
+  totalUnrealizedPnL += pendingClosePnL;
   maturedTrades.forEach((trade) => { totalRealizedPnL += calculateMaturedTradePricePnl(trade) ?? 0; });
 
   activeTrades.forEach((trade) => {
@@ -68,6 +82,8 @@ export const calculatePortfolioMetrics = ({
     totalFullMarketValue: totalMarketValue + totalAccruedInterest,
     totalUnrealizedPnL,
     totalRealizedPnL,
+    pendingCloseCount,
+    pendingClosePnL,
     totalWeightYTM: grossYieldExposure > 0 ? signedYieldExposure / grossYieldExposure : null,
     monthlyAvgIncome: annualInterest / 12,
   };

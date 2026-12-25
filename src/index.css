@@ -655,7 +655,9 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 .chart-placeholder {
   display: grid;
   min-height: 240px;
-  place-items: center;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
   color: var(--muted);
 }
 

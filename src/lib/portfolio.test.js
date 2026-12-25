@@ -75,3 +75,20 @@ describe('portfolio yield', () => {
     expect(metrics.totalRealizedPnL).toBe(15);
   });
 });
+
+describe('closes awaiting settlement', () => {
+  const closed = makeBill({ status: 'closed', closeDate: '2026-10-13', closePrice: 99, closeCommission: 5 });
+  const metricsOn = (valuationDate) => calculatePortfolioMetrics({ closedTrades: [closed], valuationDate });
+
+  it('keeps the locked-in result unrealized until the settlement date', () => {
+    expect(metricsOn('2026-10-12')).toMatchObject({
+      totalUnrealizedPnL: 995, totalRealizedPnL: 0, pendingCloseCount: 1, pendingClosePnL: 995,
+    });
+  });
+
+  it('realizes it on the settlement date', () => {
+    expect(metricsOn('2026-10-13')).toMatchObject({
+      totalUnrealizedPnL: 0, totalRealizedPnL: 995, pendingCloseCount: 0, pendingClosePnL: 0,
+    });
+  });
+});

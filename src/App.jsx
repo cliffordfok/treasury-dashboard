@@ -33,10 +33,12 @@ import {
   getMarketYTMFromCurve,
   getPurchaseYTM,
   getTradeYTM,
+  isClosePending,
   isCouponTreasury,
   isMarketPriceStale,
   isMatured,
   isSupportedTreasuryType,
+  isValidAccruedInterestInput,
   isValidISODate,
   makeTradeId,
   normalizeTradeForStorage,
@@ -47,6 +49,7 @@ import {
 import { CASH_FLOW_MONTHS, buildCashFlowForecast } from './lib/cashFlow.js';
 import { calculatePortfolioMetrics } from './lib/portfolio.js';
 import { describeFirestoreError } from './lib/firestoreErrors.js';
+import { waitForWrite } from './lib/pendingWrite.js';
 import {
   hasCurrentFredEstimate,
   normalizeYieldCurve,
@@ -57,6 +60,7 @@ import {
   REMOVED_FIELD,
   TRADE_FORM_FIELDS,
   applyTradeFormEdit,
+  assertTradeWithinLimits,
   buildTradeBackup,
   buildTradePatch,
   markTradeDeleted,
@@ -64,6 +68,7 @@ import {
   partitionTradesByLifecycle,
   restoreDeletedTrade,
 } from './lib/tradeLifecycle.js';
+import ChartBoundary from './components/ChartBoundary.jsx';
 import MonthlyColumns from './components/MonthlyColumns.jsx';
 import {
   buildSecuritiesIndex,
@@ -164,6 +169,8 @@ const fillTermsFromIndex = (form, index) => {
   return security ? { ...form, ...securityToTradeTerms(security) } : form;
 };
 
+const AUTO_FILLED_FIELDS = ['type', 'maturityDate', 'couponRate', 'couponFrequency'];
+
 const looksLikeCusip = (value) => /^[0-9A-Z*@#]{9}$/.test(normalizeCusip(value));
 
 const termsMatch = (form, terms) => (
@@ -172,7 +179,11 @@ const termsMatch = (form, terms) => (
   && (terms.type === 't-bill' || (Number(form.couponRate) === terms.couponRate && Number(form.couponFrequency) === 2))
 );
 
-const roundMarketPriceForStorage = (price) => Math.round(price * 1000) / 1000;
+// Treasuries trade in fractions of 1/32, so quotes such as 99.265625 (1/64) need six places.
+const roundMarketPriceForStorage = (price) => Math.round(price * 1_000_000) / 1_000_000;
+const formatPrice = (price) => price.toLocaleString('en-US', {
+  minimumFractionDigits: 3, maximumFractionDigits: 6, useGrouping: false,
+});
 
 const pickFields = (source, fields) => Object.fromEntries(
   fields.filter((field) => field in source).map((field) => [field, source[field]]),
@@ -207,7 +218,7 @@ export default function App() {
   const [deletedTrades, setDeletedTrades] = useState([]);
   const [isDbReady, setIsDbReady] = useState(false);
   const [dbError, setDbError] = useState('');
-  const [writeError, setWriteError] = useState('');
+  const [writeErrors, setWriteErrors] = useState([]);
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [pendingWriteCount, setPendingWriteCount] = useState(0);
   const [securitiesIndex, setSecuritiesIndex] = useState(null);
@@ -224,8 +235,12 @@ export default function App() {
   const tradeDialogRef = useRef(null);
   const closeDialogRef = useRef(null);
   
-  const [editingPriceId, setEditingPriceId] = useState(null);
-  const [newPrice, setNewPrice] = useState('');
+  const [priceEdit, setPriceEdit] = useState(null); // { id, value } of the market price being edited
+
+  // One form submission at a time: a second click must not record the trade twice.
+  // The dialogs and the calculator are locked separately, as one can open while the other saves.
+  const submittingRef = useRef({ dialog: false, calculator: false });
+  const [submitting, setSubmitting] = useState({ dialog: false, calculator: false });
 
   // --- FRED Yield Curve ---
   const [yieldCurve, setYieldCurve] = useState(null);
@@ -249,10 +264,25 @@ export default function App() {
     setIsFormOpen(false);
     setEditingTradeId(null);
   }, []);
-  const openNewTradeForm = () => {
-    setFormData(defaultForm);
-    setEditingTradeId(null);
+  // Dismissing waits for a save in progress, which closes the dialog itself.
+  const dismissDialog = useCallback(() => {
+    if (submittingRef.current.dialog) return;
+    setIsCloseModalOpen(false);
+    closeTradeForm();
+  }, [closeTradeForm]);
+  // Forms whose CUSIP was typed before the list arrived; filled once it loads,
+  // but only while they still hold the terms they were opened with.
+  const pendingCusipFormsRef = useRef(new Set());
+  const openedFormsRef = useRef({ trade: defaultForm, ytm: defaultYtmForm });
+  const openTradeForm = (form, tradeId = null) => {
+    pendingCusipFormsRef.current.delete('trade');
+    openedFormsRef.current.trade = form;
+    setFormData(form);
+    setEditingTradeId(tradeId);
     setIsFormOpen(true);
+  };
+  const openNewTradeForm = () => {
+    openTradeForm(defaultForm);
   };
 
   useEffect(() => {
@@ -264,8 +294,7 @@ export default function App() {
     const handleDialogKeyDown = (event) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        if (isCloseModalOpen) setIsCloseModalOpen(false);
-        else closeTradeForm();
+        dismissDialog();
         return;
       }
       if (event.key !== 'Tab') return;
@@ -293,7 +322,7 @@ export default function App() {
       document.removeEventListener('keydown', handleDialogKeyDown);
       previouslyFocused?.focus?.();
     };
-  }, [isCloseModalOpen, isFormOpen, closeTradeForm]);
+  }, [isCloseModalOpen, isFormOpen, dismissDialog]);
 
   useEffect(() => {
     const refreshValuationDate = () => {
@@ -304,21 +333,24 @@ export default function App() {
     return () => window.clearInterval(timerId);
   }, []);
 
-  const createTradeInDB = useCallback(async (tradeData) => {
-    if (!user) return;
-    const normalizedTrade = normalizeTradeForStorage(tradeData);
-    await setDoc(doc(db, 'users', user.uid, 'trades', normalizedTrade.id), normalizedTrade);
+  // Both writers throw at once on invalid data and otherwise return Firestore's
+  // promise, so runWrite can tell a rejected entry from a slow server.
+  const createTradeInDB = useCallback((tradeData) => {
+    if (!user) return Promise.resolve();
+    const normalizedTrade = assertTradeWithinLimits(normalizeTradeForStorage(tradeData));
+    return setDoc(doc(db, 'users', user.uid, 'trades', normalizedTrade.id), normalizedTrade);
   }, [user]);
 
   // Writes only the fields an action changed, so edits from another device survive.
-  const updateTradeInDB = useCallback(async (currentTrade, nextTrade) => {
-    if (!user) return;
+  const updateTradeInDB = useCallback((currentTrade, nextTrade) => {
+    if (!user) return Promise.resolve();
+    assertTradeWithinLimits(normalizeTradeForStorage(nextTrade));
     const patch = buildTradePatch(currentTrade, nextTrade);
-    if (Object.keys(patch).length === 0) return;
+    if (Object.keys(patch).length === 0) return Promise.resolve();
     const firestorePatch = Object.fromEntries(Object.entries(patch).map(
       ([field, value]) => [field, value === REMOVED_FIELD ? deleteField() : value],
     ));
-    await updateDoc(doc(db, 'users', user.uid, 'trades', currentTrade.id), firestorePatch);
+    return updateDoc(doc(db, 'users', user.uid, 'trades', currentTrade.id), firestorePatch);
   }, [user]);
 
   const runWrite = useCallback(async (write, actionLabel) => {
@@ -330,16 +362,19 @@ export default function App() {
       alert(`${actionLabel}失敗，資料沒有變更。${describeFirestoreError(error)}`);
       return false;
     }
+    // Firestore has already applied the change on this device and keeps it queued,
+    // so an unreachable server must not leave the form open as if nothing was saved.
+    const reportLateFailure = () => pending.catch((error) => {
+      console.error(`${actionLabel}未能同步：`, error);
+      const message = `較早前的「${actionLabel}」未能同步，伺服器沒有接受這項變更。${describeFirestoreError(error)}`;
+      setWriteErrors((current) => [...current, message]);
+    });
     if (!navigator.onLine) {
-      // Firestore applies the change locally and syncs it when the connection returns.
-      pending.catch((error) => {
-        console.error(`${actionLabel}未能同步：`, error);
-        setWriteError(`離線時的「${actionLabel}」未能同步，伺服器沒有接受這項變更。${describeFirestoreError(error)}`);
-      });
+      reportLateFailure();
       return true;
     }
     try {
-      await pending;
+      if (!await waitForWrite(pending)) reportLateFailure();
       return true;
     } catch (error) {
       console.error(`${actionLabel}失敗：`, error);
@@ -348,28 +383,51 @@ export default function App() {
     }
   }, []);
 
+  const submitOnce = async (form, write, actionLabel) => {
+    if (submittingRef.current[form]) return false;
+    const setLocked = (locked) => {
+      submittingRef.current[form] = locked;
+      setSubmitting((current) => ({ ...current, [form]: locked }));
+    };
+    setLocked(true);
+    try {
+      return await runWrite(write, actionLabel);
+    } finally {
+      setLocked(false);
+    }
+  };
+
   // The CUSIP list is only needed while entering a trade, so load it on demand.
   const needsSecurities = isFormOpen || activeTab === 'ytm';
-  const securitiesRequestedRef = useRef(false);
-  // Forms whose CUSIP was typed before the list arrived; filled once it loads.
-  const pendingCusipFormsRef = useRef(new Set());
   // Readable by input handlers as soon as the list arrives, before the next render.
   const securitiesIndexRef = useRef(null);
   useEffect(() => {
-    if (!needsSecurities || securitiesRequestedRef.current) return;
-    securitiesRequestedRef.current = true;
+    if (!needsSecurities || securitiesIndexRef.current) return undefined;
+    // Reopening the form or reconnecting starts afresh and drops an earlier
+    // request, which may have been left hanging by the lost connection.
+    let isCurrent = true;
+    setSecuritiesStatus('idle');
     fetchTreasurySecurities()
       .then((index) => {
+        if (!isCurrent) return;
         securitiesIndexRef.current = index;
         const pending = pendingCusipFormsRef.current;
-        if (pending.has('trade')) setFormData((prev) => fillTermsFromIndex(prev, index));
-        if (pending.has('ytm')) setYtmForm((prev) => fillTermsFromIndex(prev, index));
+        const fillIfUntouched = (opened) => (form) => (
+          AUTO_FILLED_FIELDS.every((field) => form[field] === opened[field]) ? fillTermsFromIndex(form, index) : form
+        );
+        if (pending.has('trade')) setFormData(fillIfUntouched(openedFormsRef.current.trade));
+        if (pending.has('ytm')) setYtmForm(fillIfUntouched(openedFormsRef.current.ytm));
         pending.clear();
         setSecuritiesIndex(index);
         setSecuritiesStatus('ready');
       })
-      .catch((error) => { console.warn('未能載入國債資料：', error); setSecuritiesStatus('unavailable'); });
-  }, [needsSecurities]);
+      .catch((error) => {
+        if (!isCurrent) return;
+        console.warn('未能載入國債資料：', error);
+        setSecuritiesStatus('unavailable');
+      });
+    return () => { isCurrent = false; };
+  }, [needsSecurities, isOnline]);
 
   const lookupSecurity = (cusip) => findSecurity(securitiesIndex, cusip);
 
@@ -419,7 +477,7 @@ export default function App() {
         setDeletedTrades([]);
         setIsDbReady(false);
         setDbError('');
-        setWriteError('');
+        setWriteErrors([]);
         setPendingWriteCount(0);
       }
       setAuthLoading(false);
@@ -631,7 +689,7 @@ export default function App() {
     const tradeDate = toDateAtMidnight(ytmForm.tradeDate);
     const maturityDate = toDateAtMidnight(ytmForm.maturityDate);
 
-    if (!isSupportedTreasuryType(ytmForm) || !ytmForm.tradeDate || !ytmForm.maturityDate || !tradeDate || !maturityDate || maturityDate <= tradeDate || faceValue <= 0 || cleanPrice <= 0) {
+    if (!isSupportedTreasuryType(ytmForm) || !ytmForm.tradeDate || !ytmForm.maturityDate || !tradeDate || !maturityDate || maturityDate <= tradeDate || faceValue <= 0 || cleanPrice <= 0 || (isCouponTreasury(ytmForm) && !isValidAccruedInterestInput(ytmForm.accruedInterestPer100))) {
       return { isValid: false };
     }
 
@@ -686,18 +744,19 @@ export default function App() {
       priceUpdatedAt: ytmForm.tradeDate,
       status: 'active',
     });
-    if (!await runWrite(() => createTradeInDB(tradeData), '加入帳本')) return;
     setLedgerSubTab('active');
-    setActiveTab('trades');
+    if (!await submitOnce('calculator', () => createTradeInDB(tradeData), `加入帳本（${tradeData.cusip}）`)) return;
+    // The save may finish after the user has moved on to another tab.
+    setActiveTab((tab) => (tab === 'ytm' ? 'trades' : tab));
   };
 
   const handleDeleteTrade = async (trade) => {
     if (!user || !window.confirm(`將 ${trade.cusip || '這筆交易'} 移至回收桶？之後仍可復原。`)) return;
-    await runWrite(() => updateTradeInDB(trade, markTradeDeleted(trade)), '移至回收桶');
+    await runWrite(() => updateTradeInDB(trade, markTradeDeleted(trade)), `移至回收桶（${trade.cusip}）`);
   };
 
   const handleRestoreTrade = async (trade) => {
-    await runWrite(() => updateTradeInDB(trade, restoreDeletedTrade(trade)), '復原交易');
+    await runWrite(() => updateTradeInDB(trade, restoreDeletedTrade(trade)), `復原交易（${trade.cusip}）`);
   };
 
   const handleSaveTrade = async (e) => {
@@ -719,6 +778,10 @@ export default function App() {
       alert('面值及價格必須大於 0，手續費不可為負數。');
       return;
     }
+    if (isCouponTreasury(formData) && !isValidAccruedInterestInput(formData.accruedInterestPer100)) {
+      alert('應計利息不可為負數；留空即自動計算。');
+      return;
+    }
     if (isCouponTreasury(formData) && (!Number.isFinite(couponRate) || couponRate < 0 || couponFrequency !== 2)) {
       alert('美國國債票息率必須有效，派息頻率必須為每半年一次。');
       return;
@@ -738,12 +801,13 @@ export default function App() {
     // Only the form's own fields change, plus a market price still copied from the
     // purchase quote; other prices and close terms stay as stored so a stale form cannot overwrite newer values.
     const formFields = pickFields(formData, TRADE_FORM_FIELDS);
+    const saveLabel = `儲存交易（${formFields.cusip}）`;
     const saved = existingTrade
-      ? await runWrite(() => updateTradeInDB(existingTrade, applyTradeFormEdit(existingTrade, formFields)), '儲存交易')
-      : await runWrite(() => {
+      ? await submitOnce('dialog', () => updateTradeInDB(existingTrade, applyTradeFormEdit(existingTrade, formFields)), saveLabel)
+      : await submitOnce('dialog', () => {
         const newTrade = normalizeTradeForStorage({ ...formFields, id: makeTradeId(), status: 'active' });
         return createTradeInDB({ ...newTrade, currentMarketPrice: newTrade.cleanPrice, priceUpdatedAt: newTrade.tradeDate });
-      }, '儲存交易');
+      }, saveLabel);
     if (!saved) return;
     closeTradeForm();
   };
@@ -773,23 +837,29 @@ export default function App() {
       currentMarketPrice: closeData.closePrice,
       priceUpdatedAt: closeData.closeDate,
     };
-    if (!await runWrite(() => updateTradeInDB(trade, closedTrade), '平倉')) return;
+    if (!await submitOnce('dialog', () => updateTradeInDB(trade, closedTrade), `平倉（${trade.cusip}）`)) return;
     setIsCloseModalOpen(false);
   };
 
-  const handleUpdatePrice = async (id) => {
-    const n = Number(newPrice);
+  const handleUpdatePrice = async () => {
+    const submitted = priceEdit;
+    const n = Number(submitted.value);
     if (!Number.isFinite(n) || n <= 0) {
       alert('請輸入有效價格');
       return;
     }
-    const trade = trades.find(t => t.id === id);
-    if (trade && !await runWrite(() => updateTradeInDB(trade, {
+    // Close the editor first: the new price shows straight away, and by the time
+    // the server answers another row may be open.
+    setPriceEdit(null);
+    const trade = trades.find(t => t.id === submitted.id);
+    if (!trade) return;
+    const saved = await runWrite(() => updateTradeInDB(trade, {
       ...trade,
       currentMarketPrice: roundMarketPriceForStorage(n),
       priceUpdatedAt: formatDateOnly(todayObj),
-    }), '更新市場價格')) return;
-    setEditingPriceId(null);
+    }), `更新市場價格（${trade.cusip}）`);
+    // Give a refused price back for correction, unless another row is being edited.
+    if (!saved) setPriceEdit((current) => current ?? submitted);
   };
 
   const handleAdoptFredPrice = async (trade) => {
@@ -798,7 +868,7 @@ export default function App() {
       ...trade,
       currentMarketPrice: Number(trade.fredEstimatedPrice),
       priceUpdatedAt: trade.fredEstimatedAt,
-    }), '採用 FRED 理論價');
+    }), `採用 FRED 理論價（${trade.cusip}）`);
   };
 
   // --- 匯出 / 匯入 ---
@@ -958,6 +1028,7 @@ export default function App() {
                 <div>
                   <dt>未實現盈虧</dt>
                   <dd>{formatSignedUsd(portfolioMetrics.totalUnrealizedPnL)}</dd>
+                  {portfolioMetrics.pendingCloseCount > 0 && <dd className="hero-note">包括 {portfolioMetrics.pendingCloseCount} 筆待交收平倉 {formatSignedUsd(portfolioMetrics.pendingClosePnL)}</dd>}
                 </div>
                 <div>
                   <dt>累計已實現利潤</dt>
@@ -1054,9 +1125,11 @@ export default function App() {
           {yieldCurveError && <p className="inline-error" role="alert"><AlertCircle size={14} />{yieldCurveError}</p>}
           {yieldCurveChartData ? (
             <div className="yield-chart" aria-label="美債收益率曲線圖；移動滑鼠或觸控曲線可查看年期、收益率及附近持倉">
-              <Suspense fallback={<div className="chart-placeholder" role="status">正在載入收益率曲線…</div>}>
-                <YieldCurveChart {...yieldCurveChartData} />
-              </Suspense>
+              <ChartBoundary>
+                <Suspense fallback={<div className="chart-placeholder" role="status">正在載入收益率曲線…</div>}>
+                  <YieldCurveChart {...yieldCurveChartData} />
+                </Suspense>
+              </ChartBoundary>
             </div>
           ) : (
             <div className="chart-placeholder" role="status">{isFetchingCurve ? '正在載入收益率曲線…' : '暫時未有收益率曲線資料。'}</div>
@@ -1157,7 +1230,7 @@ export default function App() {
               <h2>買入前 YTM 試算器</h2>
               <p className="panel-subtitle">買入美債前，估算未計及已計入手續費後的到期收益率。</p>
             </div>
-            <button onClick={() => setYtmForm(defaultYtmForm)} className="secondary-button">重設</button>
+            <button onClick={() => { pendingCusipFormsRef.current.delete('ytm'); setYtmForm(defaultYtmForm); }} className="secondary-button">重設</button>
           </div>
 
           <div className="calculator-grid">
@@ -1190,7 +1263,7 @@ export default function App() {
               </div>
               <div>
                 <label htmlFor="ytm-clean-price" className="field-label">市場報價（潔淨價格）</label>
-                <input id="ytm-clean-price" type="number" min="0.001" step="0.001" value={ytmForm.cleanPrice} onChange={(e) => update('cleanPrice', e.target.value)} />
+                <input id="ytm-clean-price" type="number" min="0.001" step="any" value={ytmForm.cleanPrice} onChange={(e) => update('cleanPrice', e.target.value)} />
               </div>
               <div>
                 <label htmlFor="ytm-commission" className="field-label">手續費</label>
@@ -1211,7 +1284,7 @@ export default function App() {
                   {isCouponTreasury(ytmForm) && (
                     <div className="field-wide">
                       <label htmlFor="ytm-accrued-interest" className="field-label">每 100 元面值的應計利息（可選）</label>
-                      <input id="ytm-accrued-interest" type="number" min="0" step="0.001" value={ytmForm.accruedInterestPer100} onChange={(e) => update('accruedInterestPer100', e.target.value)} placeholder="自動計算" />
+                      <input id="ytm-accrued-interest" type="number" min="0" step="any" value={ytmForm.accruedInterestPer100} onChange={(e) => update('accruedInterestPer100', e.target.value)} placeholder="自動計算" />
                     </div>
                   )}
                 </>
@@ -1221,7 +1294,7 @@ export default function App() {
             <div className="quote-result">
               {!ytmQuote.isValid ? (
                 <div className="empty-note empty-note--tall">
-                  請輸入有效的到期日、價格及面值以計算 YTM。
+                  請輸入有效的到期日、價格及面值以計算 YTM；手續費及應計利息不可為負數。
                 </div>
               ) : (
                 <>
@@ -1245,7 +1318,7 @@ export default function App() {
                   )}
 
                   <dl className="quote-list">
-                    <div><dt>淨價</dt><dd>{ytmQuote.cleanPrice.toFixed(3)}</dd></div>
+                    <div><dt>淨價</dt><dd>{formatPrice(ytmQuote.cleanPrice)}</dd></div>
                     <div><dt>每 100 元面值應計利息</dt><dd>{ytmQuote.accruedInterestPer100.toFixed(3)}</dd></div>
                     <div><dt>全價</dt><dd>{ytmQuote.dirtyPrice.toFixed(3)}</dd></div>
                     <div><dt>全價連手續費（每 100 元面值）</dt><dd>{ytmQuote.priceWithCommission.toFixed(3)}</dd></div>
@@ -1259,6 +1332,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleAddYtmToLedger}
+                    disabled={submitting.calculator}
                     className="primary-button"
                   >
                     <Plus size={16} /> 加入債券帳本
@@ -1313,7 +1387,7 @@ export default function App() {
           ) : (
             <table className="data-table holdings-table">
               <thead>
-                <tr><th>CUSIP</th><th>方向／類型</th><th className="num">面值</th><th className="num">成本（淨價）</th>{ledgerSubTab === 'active' ? <><th className="num">{followFredPrice ? '市場淨價' : '自訂市場淨價'}</th><th className="num">FRED 理論淨價</th><th className="num">未實現損益</th></> : <><th className="num">平倉價</th><th className="num">已實現損益</th></>}<th>操作</th></tr>
+                <tr><th>CUSIP</th><th>方向／類型</th><th className="num">面值</th><th className="num">成本（淨價）</th>{ledgerSubTab === 'active' ? <><th className="num">{followFredPrice ? '市場淨價' : '自訂市場淨價'}</th><th className="num">FRED 理論淨價</th><th className="num">未實現損益</th></> : <><th className="num">平倉價</th><th className="num">損益</th></>}<th>操作</th></tr>
               </thead>
               <tbody>
                 {displayedTrades.length === 0 ? <tr><td colSpan="8" className="table-empty">無紀錄。</td></tr> : displayedTrades.map(trade => {
@@ -1340,14 +1414,14 @@ export default function App() {
                   return (
                     <tr key={trade.id}>
                       <td data-label="CUSIP" className="cell-primary">{trade.cusip || '--'}<div className="cell-note">到期：{trade.maturityDate}</div></td>
-                      <td data-label="類型"><span className={`trade-side ${trade.side === 'sell' ? 'trade-side--sell' : 'trade-side--buy'}`}>{trade.side === 'sell' ? '賣空' : '買入'}</span><span className={`treasury-badge treasury-badge--${trade.type}`}>{TREASURY_TYPE_LABELS[trade.type] || trade.type}</span>{isUnsupported && <div className="cell-note value-loss">暫不支援計算</div>}{isMaturedBond && <div className="cell-note is-warning">已到期</div>}{trade.status === 'closed' && <div className="cell-note">已平倉（{trade.closeDate}）</div>}</td>
-                      <td data-label="面值" className="num">${faceValue.toLocaleString()}</td><td data-label="成本淨價" className="num">{cleanPrice.toFixed(3)}</td>
+                      <td data-label="類型"><span className={`trade-side ${trade.side === 'sell' ? 'trade-side--sell' : 'trade-side--buy'}`}>{trade.side === 'sell' ? '賣空' : '買入'}</span><span className={`treasury-badge treasury-badge--${trade.type}`}>{TREASURY_TYPE_LABELS[trade.type] || trade.type}</span>{isUnsupported && <div className="cell-note value-loss">暫不支援計算</div>}{isMaturedBond && <div className="cell-note is-warning">已到期</div>}{trade.status === 'closed' && (isClosePending(trade, todayObj) ? <div className="cell-note is-warning">待交收（{trade.closeDate}）</div> : <div className="cell-note">已平倉（{trade.closeDate}）</div>)}</td>
+                      <td data-label="面值" className="num">${faceValue.toLocaleString()}</td><td data-label="成本淨價" className="num">{formatPrice(cleanPrice)}</td>
                       {ledgerSubTab === 'active' ? (
-                        <><td data-label="市場淨價" className="num">{editingPriceId === trade.id ? (<div className="price-editor"><input aria-label="新市場價格" type="number" step="0.001" value={newPrice} onChange={e=>setNewPrice(e.target.value)}/><button onClick={()=>handleUpdatePrice(trade.id)} className="link-button">儲存</button></div>) : (<div><button type="button" className="price-button" onClick={()=>{setEditingPriceId(trade.id); setNewPrice(marketPrice);}}>{marketPrice.toFixed(3)} <Edit2 size={13}/></button>{isCouponTreasury(trade) && <div className="cell-note">應計利息 {accruedInterestPer100.toFixed(3)} · <span className="nowrap">全價 {dirtyPrice.toFixed(3)}</span></div>}<div className={`cell-note ${priceIsStale ? 'is-warning' : ''}`}>{priceAsOf ? `${isFredPriced ? 'FRED 自動 · 觀察日' : '報價日'} ${priceAsOf}` : '報價日未記錄'}{priceAsOf && priceAgeDays > 0 && <span className="nowrap">（{priceAgeDays} 日前）</span>}</div></div>)}</td><td data-label="FRED 理論淨價" className="num"><div>{Number.isFinite(fredEstimatedPrice) && fredEstimatedPrice > 0 ? fredEstimatedPrice.toFixed(3) : '--'}</div>{fredEstimateIsCurrent && <div className="cell-note">觀察日 {trade.fredEstimatedAt}</div>}{canAdoptFredPrice && <button type="button" onClick={() => handleAdoptFredPrice(trade)} title="以 FRED 理論淨價作為自訂市場淨價，報價日為 FRED 觀察日" className="link-button">採用為市場價</button>}</td><td data-label="損益" className={`num cell-pnl ${pnl == null ? '' : pnl>=0?'value-gain':'value-loss'}`}>{pnl == null ? '--' : formatSignedUsd(pnl)}</td></>
+                        <><td data-label="市場淨價" className="num">{priceEdit?.id === trade.id ? (<div className="price-editor"><input aria-label="新市場價格" type="number" step="any" value={priceEdit.value} onChange={(e)=>setPriceEdit({ id: trade.id, value: e.target.value })} onKeyDown={(e)=>{ if (e.key === 'Escape') setPriceEdit(null); else if (e.key === 'Enter') handleUpdatePrice(); }}/><button type="button" onClick={()=>handleUpdatePrice()} className="link-button">儲存</button><button type="button" onClick={()=>setPriceEdit(null)} className="link-button">取消</button></div>) : (<div><button type="button" className="price-button" onClick={()=>setPriceEdit({ id: trade.id, value: marketPrice })}>{formatPrice(marketPrice)} <Edit2 size={13}/></button>{isCouponTreasury(trade) && <div className="cell-note">應計利息 {accruedInterestPer100.toFixed(3)} · <span className="nowrap">全價 {dirtyPrice.toFixed(3)}</span></div>}<div className={`cell-note ${priceIsStale ? 'is-warning' : ''}`}>{priceAsOf ? `${isFredPriced ? 'FRED 自動 · 觀察日' : '報價日'} ${priceAsOf}` : '報價日未記錄'}{priceAsOf && priceAgeDays > 0 && <span className="nowrap">（{priceAgeDays} 日前）</span>}</div></div>)}</td><td data-label="FRED 理論淨價" className="num"><div>{Number.isFinite(fredEstimatedPrice) && fredEstimatedPrice > 0 ? fredEstimatedPrice.toFixed(3) : '--'}</div>{fredEstimateIsCurrent && <div className="cell-note">觀察日 {trade.fredEstimatedAt}</div>}{canAdoptFredPrice && <button type="button" onClick={() => handleAdoptFredPrice(trade)} title="以 FRED 理論淨價作為自訂市場淨價，報價日為 FRED 觀察日" className="link-button">採用為市場價</button>}</td><td data-label="損益" className={`num cell-pnl ${pnl == null ? '' : pnl>=0?'value-gain':'value-loss'}`}>{pnl == null ? '--' : formatSignedUsd(pnl)}</td></>
                       ) : (
-                        <><td data-label="平倉價" className="num">{trade.status === 'closed' ? closePrice.toFixed(3) : '100.000（面值）'}</td><td data-label="損益" className={`num cell-pnl ${pnl == null ? '' : pnl>=0?'value-gain':'value-loss'}`}>{pnl == null ? '--' : formatSignedUsd(pnl)}</td></>
+                        <><td data-label="平倉價" className="num">{trade.status === 'closed' ? formatPrice(closePrice) : '100.000（面值）'}</td><td data-label="損益" className={`num cell-pnl ${pnl == null ? '' : pnl>=0?'value-gain':'value-loss'}`}>{pnl == null ? '--' : formatSignedUsd(pnl)}</td></>
                       )}
-                      <td data-label="操作" className="cell-actions"><div><button aria-label="編輯交易" title="編輯交易" onClick={()=>{setFormData(trade); setEditingTradeId(trade.id); setIsFormOpen(true);}} className="icon-button"><Edit2 size={18} /></button>{ledgerSubTab === 'active' && <button aria-label="平倉" onClick={()=>{setClosingTradeId(trade.id); setCloseData({ closeDate: formatDateOnly(new Date()), closePrice: trade.currentMarketPrice, closeCommission: 0, closeAccruedInterestPer100: '' }); setIsCloseModalOpen(true);}} className="icon-button" title="平倉"><LogOut size={18} /></button>}<button aria-label="移至回收桶" title="移至回收桶" onClick={() => handleDeleteTrade(trade)} className="icon-button icon-button--danger"><Trash2 size={18} /></button></div></td>
+                      <td data-label="操作" className="cell-actions"><div><button aria-label="編輯交易" title="編輯交易" onClick={() => openTradeForm(trade, trade.id)} className="icon-button"><Edit2 size={18} /></button>{ledgerSubTab === 'active' && <button aria-label="平倉" onClick={()=>{setClosingTradeId(trade.id); setCloseData({ closeDate: formatDateOnly(new Date()), closePrice: trade.currentMarketPrice, closeCommission: 0, closeAccruedInterestPer100: '' }); setIsCloseModalOpen(true);}} className="icon-button" title="平倉"><LogOut size={18} /></button>}<button aria-label="移至回收桶" title="移至回收桶" onClick={() => handleDeleteTrade(trade)} className="icon-button icon-button--danger"><Trash2 size={18} /></button></div></td>
                     </tr>
                   );
                 })}
@@ -1402,11 +1476,11 @@ export default function App() {
             <span>正在同步 {pendingWriteCount} 項變更…</span>
           </div>
         )}
-        {writeError && (
+        {writeErrors.length > 0 && (
           <div role="alert" className="status-banner status-banner--danger">
             <AlertCircle size={17} />
-            <span>{writeError}</span>
-            <button type="button" onClick={() => setWriteError('')} aria-label="關閉提示" className="banner-dismiss"><X size={15} /></button>
+            <div>{writeErrors.map((message, index) => <p key={index}>{message}</p>)}</div>
+            <button type="button" onClick={() => setWriteErrors([])} aria-label="關閉提示" className="banner-dismiss"><X size={15} /></button>
           </div>
         )}
         {stalePriceTrades.length > 0 && (
@@ -1432,8 +1506,8 @@ export default function App() {
       {isFormOpen && (
         <div className="modal-backdrop">
           <div ref={tradeDialogRef} role="dialog" aria-modal="true" aria-labelledby="trade-dialog-title" className="modal-panel">
-            <div className="modal-header"><h2 id="trade-dialog-title">{editingTradeId ? '編輯交易' : '新增債券交易'}</h2><button onClick={closeTradeForm} className="icon-button" aria-label="關閉"><X size={20} /></button></div>
-            <div className="modal-body">
+            <div className="modal-header"><h2 id="trade-dialog-title">{editingTradeId ? '編輯交易' : '新增債券交易'}</h2><button onClick={dismissDialog} disabled={submitting.dialog} className="icon-button" aria-label="關閉"><X size={20} /></button></div>
+            <div className="modal-body"><fieldset disabled={submitting.dialog}>
               <form id="tradeForm" onSubmit={handleSaveTrade}>
                   <div className="field-grid">
                     <div className="field-wide">
@@ -1463,7 +1537,7 @@ export default function App() {
                     </div>
                     <div>
                       <label htmlFor="trade-clean-price" className="field-label">淨價</label>
-                      <input id="trade-clean-price" required type="number" step="0.001" name="cleanPrice" value={formData.cleanPrice} onChange={(e)=>setFormData({...formData, cleanPrice: e.target.value})} />
+                      <input id="trade-clean-price" required type="number" step="any" name="cleanPrice" value={formData.cleanPrice} onChange={(e)=>setFormData({...formData, cleanPrice: e.target.value})} />
                     </div>
                     <div>
                       <label htmlFor="trade-commission" className="field-label">手續費（美元）</label>
@@ -1487,11 +1561,11 @@ export default function App() {
               {isCouponTreasury(formData) && (
                 <div className="field-after">
                   <label htmlFor="trade-accrued-interest" className="field-label">每 100 元面值的應計利息（可選）</label>
-                  <input id="trade-accrued-interest" type="number" min="0" step="0.001" value={formData.accruedInterestPer100 || ''} onChange={(e)=>setFormData({...formData, accruedInterestPer100: e.target.value})} placeholder="自動計算" />
+                  <input id="trade-accrued-interest" form="tradeForm" type="number" min="0" step="any" value={formData.accruedInterestPer100 ?? ''} onChange={(e)=>setFormData({...formData, accruedInterestPer100: e.target.value})} placeholder="自動計算" />
                 </div>
               )}
-            </div>
-            <div className="modal-footer"><button onClick={closeTradeForm} className="secondary-button">取消</button><button type="submit" form="tradeForm" className="primary-button">儲存交易</button></div>
+            </fieldset></div>
+            <div className="modal-footer"><button onClick={dismissDialog} disabled={submitting.dialog} className="secondary-button">取消</button><button type="submit" form="tradeForm" disabled={submitting.dialog} className="primary-button">儲存交易</button></div>
           </div>
         </div>
       )}
@@ -1501,14 +1575,14 @@ export default function App() {
         <div className="modal-backdrop">
           <div ref={closeDialogRef} role="dialog" aria-modal="true" aria-labelledby="close-dialog-title" className="modal-panel">
             <div className="modal-header"><h2 id="close-dialog-title">平倉結算</h2></div>
-            <form id="closeForm" onSubmit={handleClosePosition} className="modal-body field-stack">
-              <p>平倉後，該筆債券會移入「已結算區」，利潤會按全價（淨價加應計利息）鎖定。</p>
+            <form id="closeForm" onSubmit={handleClosePosition} className="modal-body"><fieldset disabled={submitting.dialog} className="field-stack">
+              <p>平倉後，該筆債券會移入「已結算」，利潤會按全價（淨價加應計利息）鎖定，並於交收日計入已實現利潤。</p>
               <div><label htmlFor="close-date" className="field-label">賣出／平倉交收日</label><input id="close-date" required type="date" value={closeData.closeDate} onChange={(e)=>setCloseData({...closeData, closeDate: e.target.value})} /></div>
-              <div><label htmlFor="close-price" className="field-label">成交淨價</label><input id="close-price" required type="number" step="0.001" value={closeData.closePrice} onChange={(e)=>setCloseData({...closeData, closePrice: e.target.value})} /></div>
-              {isCouponTreasury(trades.find((trade) => trade.id === closingTradeId)) && <div><label htmlFor="close-accrued-interest" className="field-label">每 100 元面值的平倉應計利息（可選）</label><input id="close-accrued-interest" type="number" min="0" step="0.001" value={closeData.closeAccruedInterestPer100} onChange={(e)=>setCloseData({...closeData, closeAccruedInterestPer100: e.target.value})} placeholder="自動計算" /></div>}
+              <div><label htmlFor="close-price" className="field-label">成交淨價</label><input id="close-price" required type="number" step="any" value={closeData.closePrice} onChange={(e)=>setCloseData({...closeData, closePrice: e.target.value})} /></div>
+              {isCouponTreasury(trades.find((trade) => trade.id === closingTradeId)) && <div><label htmlFor="close-accrued-interest" className="field-label">每 100 元面值的平倉應計利息（可選）</label><input id="close-accrued-interest" type="number" min="0" step="any" value={closeData.closeAccruedInterestPer100} onChange={(e)=>setCloseData({...closeData, closeAccruedInterestPer100: e.target.value})} placeholder="自動計算" /></div>}
               <div><label htmlFor="close-commission" className="field-label">平倉手續費（美元）</label><input id="close-commission" type="number" step="0.01" value={closeData.closeCommission} onChange={(e)=>setCloseData({...closeData, closeCommission: e.target.value})} /></div>
-            </form>
-            <div className="modal-footer"><button onClick={() => setIsCloseModalOpen(false)} className="secondary-button">取消</button><button type="submit" form="closeForm" className="primary-button">確認平倉</button></div>
+            </fieldset></form>
+            <div className="modal-footer"><button onClick={dismissDialog} disabled={submitting.dialog} className="secondary-button">取消</button><button type="submit" form="closeForm" disabled={submitting.dialog} className="primary-button">確認平倉</button></div>
           </div>
         </div>
       )}

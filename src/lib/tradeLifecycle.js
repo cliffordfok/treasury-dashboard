@@ -17,6 +17,33 @@ const hasOwnValue = (value, key) => (
   && String(value[key]).trim() !== ''
 );
 
+// The same limits as firestore.rules, so an entry the server would refuse is
+// caught while the form is still open.
+const FIELD_LIMITS = {
+  faceValue: ['面值', 0.01, 1_000_000_000_000],
+  cleanPrice: ['淨價', 0.001, 1_000_000],
+  currentMarketPrice: ['市場淨價', 0.001, 1_000_000],
+  couponRate: ['票息率', 0, 100],
+  commission: ['手續費', 0, 1_000_000_000],
+  accruedInterestPer100: ['應計利息', 0, 1000],
+  closePrice: ['平倉淨價', 0.001, 1_000_000],
+  closeCommission: ['平倉手續費', 0, 1_000_000_000],
+  closeAccruedInterestPer100: ['平倉應計利息', 0, 1000],
+};
+const MAX_NAME_LENGTH = 120;
+
+// Expects a trade already normalized for storage; throws a message for the user.
+export const assertTradeWithinLimits = (trade) => {
+  const fail = (message) => { throw Object.assign(new Error(message), { code: 'trade-out-of-range' }); };
+  if (!trade.cusip || trade.cusip.length > MAX_NAME_LENGTH) fail(`CUSIP／名稱必須為 1 至 ${MAX_NAME_LENGTH} 個字元。`);
+  for (const [field, [label, minimum, maximum]] of Object.entries(FIELD_LIMITS)) {
+    if (field in trade && !(trade[field] >= minimum && trade[field] <= maximum)) {
+      fail(`${label}必須介乎 ${minimum} 至 ${maximum.toLocaleString('en-US')}。`);
+    }
+  }
+  return trade;
+};
+
 export const markTradeDeleted = (trade, deletedAt = new Date()) => {
   if (!trade?.id) throw new Error('交易缺少識別碼');
   const timestamp = deletedAt instanceof Date ? deletedAt : new Date(deletedAt);
@@ -162,5 +189,5 @@ export const normalizeTradeBackupEntry = (rawTrade) => {
     throw new Error('FRED 理論估值資料不完整或無效');
   }
 
-  return trade;
+  return assertTradeWithinLimits(trade);
 };

@@ -8,5 +8,6 @@ const FIRESTORE_ERROR_MESSAGES = {
 };
 
 export const describeFirestoreError = (error) => (
-  FIRESTORE_ERROR_MESSAGES[error?.code] ?? '未能完成操作，請稍後重試。'
+  // Raised on this device before writing, with a message meant for the user.
+  error?.code === 'trade-out-of-range' ? error.message : FIRESTORE_ERROR_MESSAGES[error?.code] ?? '未能完成操作，請稍後重試。'
 );

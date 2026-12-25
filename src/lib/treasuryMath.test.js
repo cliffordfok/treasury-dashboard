@@ -25,6 +25,7 @@ import {
   solveYTMFromPrice,
   toDateAtMidnight,
   yieldToPrice,
+  isValidAccruedInterestInput,
 } from './treasuryMath.js';
 
 const couponTrade = {
@@ -389,5 +390,15 @@ describe('coupon generation', () => {
     });
     expect(coupons.map((coupon) => coupon.dateStr)).toEqual(['2026-07-15', '2027-01-15']);
     expect(coupons.map((coupon) => coupon.id)).toEqual(['note-1-2026-07-15', 'note-1-2027-01-15']);
+  });
+});
+
+describe('accrued interest input', () => {
+  it.each(['', '  ', null, undefined, 0, '0', '0.493215'])('accepts %j', (value) => {
+    expect(isValidAccruedInterestInput(value)).toBe(true);
+  });
+
+  it.each([-1, '-0.5', 'abc', Number.NaN])('rejects %j', (value) => {
+    expect(isValidAccruedInterestInput(value)).toBe(false);
   });
 });

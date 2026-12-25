@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { calculatePortfolioMetrics } from './portfolio.js';
-import { getTradeYTM } from './treasuryMath.js';
+import { generateAllCoupons, getTradeYTM } from './treasuryMath.js';
 
 const makeBill = (overrides = {}) => ({
   id: 'bill-1',
@@ -73,5 +73,38 @@ describe('portfolio yield', () => {
     expect(metrics.totalMarketValue).toBeCloseTo(990, 10);
     expect(metrics.totalFullMarketValue).toBeCloseTo(990, 10);
     expect(metrics.totalRealizedPnL).toBe(15);
+  });
+});
+
+describe('closes awaiting settlement', () => {
+  const closed = makeBill({ status: 'closed', closeDate: '2026-10-13', closePrice: 99, closeCommission: 5 });
+  const metricsOn = (valuationDate) => calculatePortfolioMetrics({ closedTrades: [closed], valuationDate });
+
+  it('keeps the locked-in result unrealized until the settlement date', () => {
+    expect(metricsOn('2026-10-12')).toMatchObject({
+      totalUnrealizedPnL: 995, totalRealizedPnL: 0, pendingCloseCount: 1, pendingClosePnL: 995,
+    });
+  });
+
+  it('keeps total profit steady across a coupon paid before settlement', () => {
+    const note = {
+      id: 'note', type: 't-note', side: 'buy', status: 'closed', tradeDate: '2026-05-15', maturityDate: '2031-05-15',
+      faceValue: 100000, cleanPrice: 100, couponRate: 4, couponFrequency: 2, commission: 0,
+      closeDate: '2026-11-17', closePrice: 100, closeCommission: 0,
+    };
+    const totalOn = (valuationDate) => {
+      const receivedCoupons = generateAllCoupons(note).filter((coupon) => coupon.dateStr <= valuationDate);
+      const metrics = calculatePortfolioMetrics({ closedTrades: [note], receivedCoupons, valuationDate });
+      return metrics.totalUnrealizedPnL + metrics.totalRealizedPnL;
+    };
+    expect(totalOn('2026-11-13')).toBeCloseTo(2022.1, 1);
+    expect(totalOn('2026-11-15')).toBeCloseTo(totalOn('2026-11-13'), 8);
+    expect(totalOn('2026-11-17')).toBeCloseTo(totalOn('2026-11-13'), 8);
+  });
+
+  it('realizes it on the settlement date', () => {
+    expect(metricsOn('2026-10-13')).toMatchObject({
+      totalUnrealizedPnL: 0, totalRealizedPnL: 995, pendingCloseCount: 0, pendingClosePnL: 0,
+    });
   });
 });

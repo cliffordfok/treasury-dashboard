@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import {
   FIRESTORE_EMULATOR,
+  KNOWN_BILL,
   KNOWN_NOTE,
   isoDate,
   makeSecuritiesFeed,
@@ -127,4 +128,38 @@ test('retries the securities list without replacing terms typed by hand', async 
   await page.context().setOffline(false);
   await expect(page.getByRole('button', { name: '帶入條款' })).toBeVisible();
   await expect(page.locator('#trade-maturity-date')).toHaveValue(isoDate(900));
+});
+
+test('keeps the form open when an entry is outside the server limits', async ({ page }) => {
+  const { dialogs } = await setupLedger(page);
+  await fillNewTrade(page);
+  await page.locator('#trade-cusip').fill('x'.repeat(121));
+  await page.getByRole('button', { name: '儲存交易' }).click();
+  await expect.poll(() => dialogs.at(-1)).toContain('CUSIP／名稱必須為 1 至 120 個字元');
+  await expect(page.locator('#trade-clean-price')).toHaveValue('99.5');
+});
+
+test('saving one price leaves the editor of another row open', async ({ page }) => {
+  await setupLedger(page);
+  await openLedger(page);
+  await page.route(`${FIRESTORE_EMULATOR}/**`, (route) => route.abort());
+  const bill = tradeRow(page, '912797STALE');
+  await updateMarketPrice(bill, 97.25);
+  await expect(bill.locator('td[data-label="市場淨價"]')).toContainText('97.250');
+  const note = tradeRow(page, '91282NOTE');
+  await note.locator('td[data-label="市場淨價"] button').click();
+  await note.getByLabel('新市場價格').fill('88');
+  await page.waitForTimeout(5500);
+  await expect(note.getByLabel('新市場價格')).toHaveValue('88');
+});
+
+test('ignores a hidden accrued interest once a T-Bill is entered in the calculator', async ({ page }) => {
+  await openApp(page);
+  await signIn(page, uniqueUid());
+  await page.getByRole('tab', { name: /試算/ }).click();
+  await page.locator('#ytm-accrued-interest').fill('-1');
+  await expect(page.getByText('請輸入有效的到期日')).toBeVisible();
+  await page.locator('#ytm-cusip').fill(KNOWN_BILL.cusip);
+  await page.locator('#ytm-clean-price').fill('98');
+  await expect(page.getByText('扣除結算成本後 YTM')).toBeVisible();
 });

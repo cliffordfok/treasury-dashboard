@@ -8,6 +8,7 @@ import {
   normalizeTradeBackupEntry,
   partitionTradesByLifecycle,
   restoreDeletedTrade,
+  assertTradeWithinLimits,
 } from './tradeLifecycle.js';
 
 describe('recoverable trade deletion', () => {
@@ -228,5 +229,24 @@ describe('editing the purchase quote', () => {
   it('leaves the quote alone when only other fields change', () => {
     const stored = { ...trade, priceUpdatedAt: undefined };
     expect(applyTradeFormEdit(stored, { commission: 5 })).toEqual({ ...stored, commission: 5 });
+  });
+});
+
+describe('assertTradeWithinLimits', () => {
+  const trade = { cusip: '91282NOTE', faceValue: 1000, cleanPrice: 99.265625, currentMarketPrice: 99, couponRate: 4, commission: 0 };
+
+  it('accepts a normal trade', () => {
+    expect(assertTradeWithinLimits(trade)).toBe(trade);
+  });
+
+  it.each([
+    ['CUSIP', { cusip: 'x'.repeat(121) }],
+    ['CUSIP', { cusip: '' }],
+    ['淨價', { cleanPrice: 0.0005 }],
+    ['市場淨價', { currentMarketPrice: 2_000_000 }],
+    ['應計利息', { accruedInterestPer100: 1001 }],
+    ['平倉淨價', { closePrice: Number.NaN }],
+  ])('names the field out of range: %s', (label, overrides) => {
+    expect(() => assertTradeWithinLimits({ ...trade, ...overrides })).toThrow(label);
   });
 });

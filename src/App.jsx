@@ -60,6 +60,7 @@ import {
   REMOVED_FIELD,
   TRADE_FORM_FIELDS,
   applyTradeFormEdit,
+  assertTradeWithinLimits,
   buildTradeBackup,
   buildTradePatch,
   markTradeDeleted,
@@ -167,6 +168,8 @@ const fillTermsFromIndex = (form, index) => {
   const security = findSecurity(index, form.cusip);
   return security ? { ...form, ...securityToTradeTerms(security) } : form;
 };
+
+const AUTO_FILLED_FIELDS = ['cusip', 'type', 'maturityDate', 'couponRate', 'couponFrequency'];
 
 const looksLikeCusip = (value) => /^[0-9A-Z*@#]{9}$/.test(normalizeCusip(value));
 
@@ -321,21 +324,24 @@ export default function App() {
     return () => window.clearInterval(timerId);
   }, []);
 
-  const createTradeInDB = useCallback(async (tradeData) => {
-    if (!user) return;
-    const normalizedTrade = normalizeTradeForStorage(tradeData);
-    await setDoc(doc(db, 'users', user.uid, 'trades', normalizedTrade.id), normalizedTrade);
+  // Both writers throw at once on invalid data and otherwise return Firestore's
+  // promise, so runWrite can tell a rejected entry from a slow server.
+  const createTradeInDB = useCallback((tradeData) => {
+    if (!user) return Promise.resolve();
+    const normalizedTrade = assertTradeWithinLimits(normalizeTradeForStorage(tradeData));
+    return setDoc(doc(db, 'users', user.uid, 'trades', normalizedTrade.id), normalizedTrade);
   }, [user]);
 
   // Writes only the fields an action changed, so edits from another device survive.
-  const updateTradeInDB = useCallback(async (currentTrade, nextTrade) => {
-    if (!user) return;
+  const updateTradeInDB = useCallback((currentTrade, nextTrade) => {
+    if (!user) return Promise.resolve();
+    assertTradeWithinLimits(normalizeTradeForStorage(nextTrade));
     const patch = buildTradePatch(currentTrade, nextTrade);
-    if (Object.keys(patch).length === 0) return;
+    if (Object.keys(patch).length === 0) return Promise.resolve();
     const firestorePatch = Object.fromEntries(Object.entries(patch).map(
       ([field, value]) => [field, value === REMOVED_FIELD ? deleteField() : value],
     ));
-    await updateDoc(doc(db, 'users', user.uid, 'trades', currentTrade.id), firestorePatch);
+    return updateDoc(doc(db, 'users', user.uid, 'trades', currentTrade.id), firestorePatch);
   }, [user]);
 
   const runWrite = useCallback(async (write, actionLabel) => {
@@ -383,19 +389,24 @@ export default function App() {
   const needsSecurities = isFormOpen || activeTab === 'ytm';
   // True while the list is loading or loaded; a failed load may be tried again.
   const securitiesRequestedRef = useRef(false);
-  // Forms whose CUSIP was typed before the list arrived; filled once it loads.
-  const pendingCusipFormsRef = useRef(new Set());
+  // Forms whose CUSIP was typed before the list arrived, as they stood at that
+  // point; filled once it loads unless the user has changed the terms since.
+  const pendingCusipFormsRef = useRef(new Map());
   // Readable by input handlers as soon as the list arrives, before the next render.
   const securitiesIndexRef = useRef(null);
   useEffect(() => {
     if (!needsSecurities || securitiesRequestedRef.current) return;
     securitiesRequestedRef.current = true;
+    setSecuritiesStatus('idle');
     fetchTreasurySecurities()
       .then((index) => {
         securitiesIndexRef.current = index;
         const pending = pendingCusipFormsRef.current;
-        if (pending.has('trade')) setFormData((prev) => fillTermsFromIndex(prev, index));
-        if (pending.has('ytm')) setYtmForm((prev) => fillTermsFromIndex(prev, index));
+        const fillIfUnchanged = (typed) => (form) => (
+          AUTO_FILLED_FIELDS.every((field) => form[field] === typed[field]) ? fillTermsFromIndex(form, index) : form
+        );
+        if (pending.has('trade')) setFormData(fillIfUnchanged(pending.get('trade')));
+        if (pending.has('ytm')) setYtmForm(fillIfUnchanged(pending.get('ytm')));
         pending.clear();
         setSecuritiesIndex(index);
         setSecuritiesStatus('ready');
@@ -403,8 +414,6 @@ export default function App() {
       .catch((error) => {
         console.warn('未能載入國債資料：', error);
         securitiesRequestedRef.current = false;
-        // The user is now told to type the terms, so a later load must not replace them.
-        pendingCusipFormsRef.current.clear();
         setSecuritiesStatus('unavailable');
       });
   }, [needsSecurities, isOnline]);
@@ -414,7 +423,7 @@ export default function App() {
   // Typing a known CUSIP fills in the bond's official terms.
   const withCusipTerms = (formKey, form) => {
     const index = securitiesIndexRef.current;
-    if (!index && securitiesRequestedRef.current) pendingCusipFormsRef.current.add(formKey);
+    if (!index) pendingCusipFormsRef.current.set(formKey, form);
     return fillTermsFromIndex(form, index);
   };
 
@@ -669,7 +678,7 @@ export default function App() {
     const tradeDate = toDateAtMidnight(ytmForm.tradeDate);
     const maturityDate = toDateAtMidnight(ytmForm.maturityDate);
 
-    if (!isSupportedTreasuryType(ytmForm) || !ytmForm.tradeDate || !ytmForm.maturityDate || !tradeDate || !maturityDate || maturityDate <= tradeDate || faceValue <= 0 || cleanPrice <= 0 || !isValidAccruedInterestInput(ytmForm.accruedInterestPer100)) {
+    if (!isSupportedTreasuryType(ytmForm) || !ytmForm.tradeDate || !ytmForm.maturityDate || !tradeDate || !maturityDate || maturityDate <= tradeDate || faceValue <= 0 || cleanPrice <= 0 || (isCouponTreasury(ytmForm) && !isValidAccruedInterestInput(ytmForm.accruedInterestPer100))) {
       return { isValid: false };
     }
 
@@ -724,18 +733,18 @@ export default function App() {
       priceUpdatedAt: ytmForm.tradeDate,
       status: 'active',
     });
-    if (!await submitOnce(() => createTradeInDB(tradeData), '加入帳本')) return;
+    if (!await submitOnce(() => createTradeInDB(tradeData), `加入帳本（${tradeData.cusip}）`)) return;
     setLedgerSubTab('active');
     setActiveTab('trades');
   };
 
   const handleDeleteTrade = async (trade) => {
     if (!user || !window.confirm(`將 ${trade.cusip || '這筆交易'} 移至回收桶？之後仍可復原。`)) return;
-    await runWrite(() => updateTradeInDB(trade, markTradeDeleted(trade)), '移至回收桶');
+    await runWrite(() => updateTradeInDB(trade, markTradeDeleted(trade)), `移至回收桶（${trade.cusip}）`);
   };
 
   const handleRestoreTrade = async (trade) => {
-    await runWrite(() => updateTradeInDB(trade, restoreDeletedTrade(trade)), '復原交易');
+    await runWrite(() => updateTradeInDB(trade, restoreDeletedTrade(trade)), `復原交易（${trade.cusip}）`);
   };
 
   const handleSaveTrade = async (e) => {
@@ -780,12 +789,13 @@ export default function App() {
     // Only the form's own fields change, plus a market price still copied from the
     // purchase quote; other prices and close terms stay as stored so a stale form cannot overwrite newer values.
     const formFields = pickFields(formData, TRADE_FORM_FIELDS);
+    const saveLabel = `儲存交易（${formFields.cusip}）`;
     const saved = existingTrade
-      ? await submitOnce(() => updateTradeInDB(existingTrade, applyTradeFormEdit(existingTrade, formFields)), '儲存交易')
+      ? await submitOnce(() => updateTradeInDB(existingTrade, applyTradeFormEdit(existingTrade, formFields)), saveLabel)
       : await submitOnce(() => {
         const newTrade = normalizeTradeForStorage({ ...formFields, id: makeTradeId(), status: 'active' });
         return createTradeInDB({ ...newTrade, currentMarketPrice: newTrade.cleanPrice, priceUpdatedAt: newTrade.tradeDate });
-      }, '儲存交易');
+      }, saveLabel);
     if (!saved) return;
     closeTradeForm();
   };
@@ -815,7 +825,7 @@ export default function App() {
       currentMarketPrice: closeData.closePrice,
       priceUpdatedAt: closeData.closeDate,
     };
-    if (!await submitOnce(() => updateTradeInDB(trade, closedTrade), '平倉')) return;
+    if (!await submitOnce(() => updateTradeInDB(trade, closedTrade), `平倉（${trade.cusip}）`)) return;
     setIsCloseModalOpen(false);
   };
 
@@ -825,13 +835,16 @@ export default function App() {
       alert('請輸入有效價格');
       return;
     }
+    // Close the editor first: the new price shows straight away, and by the time
+    // the server answers another row may be open.
+    setEditingPriceId(null);
     const trade = trades.find(t => t.id === id);
-    if (trade && !await runWrite(() => updateTradeInDB(trade, {
+    if (!trade) return;
+    await runWrite(() => updateTradeInDB(trade, {
       ...trade,
       currentMarketPrice: roundMarketPriceForStorage(n),
       priceUpdatedAt: formatDateOnly(todayObj),
-    }), '更新市場價格')) return;
-    setEditingPriceId(null);
+    }), `更新市場價格（${trade.cusip}）`);
   };
 
   const handleAdoptFredPrice = async (trade) => {
@@ -840,7 +853,7 @@ export default function App() {
       ...trade,
       currentMarketPrice: Number(trade.fredEstimatedPrice),
       priceUpdatedAt: trade.fredEstimatedAt,
-    }), '採用 FRED 理論價');
+    }), `採用 FRED 理論價（${trade.cusip}）`);
   };
 
   // --- 匯出 / 匯入 ---

@@ -4,10 +4,12 @@ import {
   calculateClosedTradePricePnl,
   calculateForwardDaysBetween,
   calculateMaturedTradePricePnl,
+  generateAllCoupons,
   getDirtyPrice,
   getTradeYTM,
   isClosePending,
   isCouponTreasury,
+  toDateAtMidnight,
 } from './treasuryMath.js';
 
 const getPositionSign = (trade) => (trade.side === 'sell' ? -1 : 1);
@@ -39,14 +41,18 @@ export const calculatePortfolioMetrics = ({
 
   let totalRealizedPnL = receivedCoupons.reduce((total, coupon) => total + coupon.amount, 0);
   // A close is realized on its settlement date; until then its locked-in result
-  // stays unrealized, so the overall profit is the same before and after.
+  // stays unrealized. Coupons still due before then belong to that result too, or
+  // the overall profit would dip until they are paid.
+  const valuation = toDateAtMidnight(valuationDate);
   let pendingCloseCount = 0;
   let pendingClosePnL = 0;
   closedTrades.forEach((trade) => {
     const pnl = calculateClosedTradePricePnl(trade) ?? 0;
     if (isClosePending(trade, valuationDate)) {
       pendingCloseCount += 1;
-      pendingClosePnL += pnl;
+      pendingClosePnL += generateAllCoupons(trade)
+        .filter((coupon) => coupon.date > valuation)
+        .reduce((total, coupon) => total + coupon.amount, pnl);
     } else {
       totalRealizedPnL += pnl;
     }

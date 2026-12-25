@@ -272,10 +272,10 @@ export default function App() {
   // Forms whose CUSIP was typed before the list arrived; filled once it loads,
   // but only while they still hold the terms they were opened with.
   const pendingCusipFormsRef = useRef(new Set());
-  const openedTradeFormRef = useRef(defaultForm);
+  const openedFormsRef = useRef({ trade: defaultForm, ytm: defaultYtmForm });
   const openTradeForm = (form, tradeId = null) => {
     pendingCusipFormsRef.current.delete('trade');
-    openedTradeFormRef.current = form;
+    openedFormsRef.current.trade = form;
     setFormData(form);
     setEditingTradeId(tradeId);
     setIsFormOpen(true);
@@ -412,8 +412,8 @@ export default function App() {
         const fillIfUntouched = (opened) => (form) => (
           AUTO_FILLED_FIELDS.every((field) => form[field] === opened[field]) ? fillTermsFromIndex(form, index) : form
         );
-        if (pending.has('trade')) setFormData(fillIfUntouched(openedTradeFormRef.current));
-        if (pending.has('ytm')) setYtmForm(fillIfUntouched(defaultYtmForm));
+        if (pending.has('trade')) setFormData(fillIfUntouched(openedFormsRef.current.trade));
+        if (pending.has('ytm')) setYtmForm(fillIfUntouched(openedFormsRef.current.ytm));
         pending.clear();
         setSecuritiesIndex(index);
         setSecuritiesStatus('ready');
@@ -1503,7 +1503,7 @@ export default function App() {
         <div className="modal-backdrop">
           <div ref={tradeDialogRef} role="dialog" aria-modal="true" aria-labelledby="trade-dialog-title" className="modal-panel">
             <div className="modal-header"><h2 id="trade-dialog-title">{editingTradeId ? '編輯交易' : '新增債券交易'}</h2><button onClick={dismissDialog} disabled={isSubmitting} className="icon-button" aria-label="關閉"><X size={20} /></button></div>
-            <div className="modal-body">
+            <div className="modal-body"><fieldset disabled={isSubmitting}>
               <form id="tradeForm" onSubmit={handleSaveTrade}>
                   <div className="field-grid">
                     <div className="field-wide">
@@ -1560,7 +1560,7 @@ export default function App() {
                   <input id="trade-accrued-interest" form="tradeForm" type="number" min="0" step="any" value={formData.accruedInterestPer100 ?? ''} onChange={(e)=>setFormData({...formData, accruedInterestPer100: e.target.value})} placeholder="自動計算" />
                 </div>
               )}
-            </div>
+            </fieldset></div>
             <div className="modal-footer"><button onClick={dismissDialog} disabled={isSubmitting} className="secondary-button">取消</button><button type="submit" form="tradeForm" disabled={isSubmitting} className="primary-button">儲存交易</button></div>
           </div>
         </div>
@@ -1571,13 +1571,13 @@ export default function App() {
         <div className="modal-backdrop">
           <div ref={closeDialogRef} role="dialog" aria-modal="true" aria-labelledby="close-dialog-title" className="modal-panel">
             <div className="modal-header"><h2 id="close-dialog-title">平倉結算</h2></div>
-            <form id="closeForm" onSubmit={handleClosePosition} className="modal-body field-stack">
+            <form id="closeForm" onSubmit={handleClosePosition} className="modal-body"><fieldset disabled={isSubmitting} className="field-stack">
               <p>平倉後，該筆債券會移入「已結算」，利潤會按全價（淨價加應計利息）鎖定，並於交收日計入已實現利潤。</p>
               <div><label htmlFor="close-date" className="field-label">賣出／平倉交收日</label><input id="close-date" required type="date" value={closeData.closeDate} onChange={(e)=>setCloseData({...closeData, closeDate: e.target.value})} /></div>
               <div><label htmlFor="close-price" className="field-label">成交淨價</label><input id="close-price" required type="number" step="any" value={closeData.closePrice} onChange={(e)=>setCloseData({...closeData, closePrice: e.target.value})} /></div>
               {isCouponTreasury(trades.find((trade) => trade.id === closingTradeId)) && <div><label htmlFor="close-accrued-interest" className="field-label">每 100 元面值的平倉應計利息（可選）</label><input id="close-accrued-interest" type="number" min="0" step="any" value={closeData.closeAccruedInterestPer100} onChange={(e)=>setCloseData({...closeData, closeAccruedInterestPer100: e.target.value})} placeholder="自動計算" /></div>}
               <div><label htmlFor="close-commission" className="field-label">平倉手續費（美元）</label><input id="close-commission" type="number" step="0.01" value={closeData.closeCommission} onChange={(e)=>setCloseData({...closeData, closeCommission: e.target.value})} /></div>
-            </form>
+            </fieldset></form>
             <div className="modal-footer"><button onClick={dismissDialog} disabled={isSubmitting} className="secondary-button">取消</button><button type="submit" form="closeForm" disabled={isSubmitting} className="primary-button">確認平倉</button></div>
           </div>
         </div>

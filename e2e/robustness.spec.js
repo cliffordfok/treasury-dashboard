@@ -42,6 +42,8 @@ test('closes the form when the server cannot be reached and keeps the trade queu
   const save = page.getByRole('button', { name: '儲存交易' });
   await save.click();
   await expect(save).toBeDisabled();
+  // Anything typed now would be lost when the form closes.
+  await expect(page.locator('#trade-clean-price')).toBeDisabled();
   await page.keyboard.press('Escape');
   await expect(save).toBeVisible();
 

@@ -386,19 +386,20 @@ export default function App() {
 
   // The CUSIP list is only needed while entering a trade, so load it on demand.
   const needsSecurities = isFormOpen || activeTab === 'ytm';
-  // True while the list is loading or loaded; a failed load may be tried again.
-  const securitiesRequestedRef = useRef(false);
   // Forms whose CUSIP was typed before the list arrived, as they stood at that
   // point; filled once it loads unless the user has changed the terms since.
   const pendingCusipFormsRef = useRef(new Map());
   // Readable by input handlers as soon as the list arrives, before the next render.
   const securitiesIndexRef = useRef(null);
   useEffect(() => {
-    if (!needsSecurities || securitiesRequestedRef.current) return;
-    securitiesRequestedRef.current = true;
+    if (!needsSecurities || securitiesIndexRef.current) return undefined;
+    // Reopening the form or reconnecting starts afresh and drops an earlier
+    // request, which may have been left hanging by the lost connection.
+    let isCurrent = true;
     setSecuritiesStatus('idle');
     fetchTreasurySecurities()
       .then((index) => {
+        if (!isCurrent) return;
         securitiesIndexRef.current = index;
         const pending = pendingCusipFormsRef.current;
         const fillIfUnchanged = (typed) => (form) => (
@@ -411,10 +412,11 @@ export default function App() {
         setSecuritiesStatus('ready');
       })
       .catch((error) => {
+        if (!isCurrent) return;
         console.warn('未能載入國債資料：', error);
-        securitiesRequestedRef.current = false;
         setSecuritiesStatus('unavailable');
       });
+    return () => { isCurrent = false; };
   }, [needsSecurities, isOnline]);
 
   const lookupSecurity = (cusip) => findSecurity(securitiesIndex, cusip);

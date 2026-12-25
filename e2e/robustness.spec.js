@@ -175,3 +175,20 @@ test('gives a refused price back for correction', async ({ page }) => {
   await note.getByRole('button', { name: '儲存' }).click();
   await expect(note.locator('td[data-label="市場淨價"]')).toContainText('99.500');
 });
+
+test('fills the terms after reconnecting even if the first request hangs', async ({ page }) => {
+  await openApp(page);
+  await signIn(page, uniqueUid());
+  let hanging = true;
+  await page.route('**/treasury-securities.json*', (route) => (
+    hanging ? undefined : route.fulfill({ json: makeSecuritiesFeed() })
+  ));
+  await openLedger(page);
+  await page.getByRole('button', { name: '新增交易' }).click();
+  await page.locator('#trade-cusip').fill(KNOWN_NOTE.cusip);
+  await page.context().setOffline(true);
+  await expect(page.getByText('離線模式')).toBeVisible();
+  hanging = false;
+  await page.context().setOffline(false);
+  await expect(page.locator('#trade-maturity-date')).toHaveValue(KNOWN_NOTE.maturityDate);
+});

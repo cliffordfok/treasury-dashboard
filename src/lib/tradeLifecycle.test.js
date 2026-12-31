@@ -9,6 +9,8 @@ import {
   partitionTradesByLifecycle,
   restoreDeletedTrade,
   assertTradeWithinLimits,
+  pickEditedFields,
+  withTreasuryType,
 } from './tradeLifecycle.js';
 
 describe('recoverable trade deletion', () => {
@@ -248,5 +250,75 @@ describe('assertTradeWithinLimits', () => {
     ['平倉淨價', { closePrice: Number.NaN }],
   ])('names the field out of range: %s', (label, overrides) => {
     expect(() => assertTradeWithinLimits({ ...trade, ...overrides })).toThrow(label);
+  });
+});
+
+describe('importing invalid numbers', () => {
+  const backup = {
+    id: 'note-1', cusip: '91282ABC1', type: 't-note', side: 'buy', tradeDate: '2026-01-15', maturityDate: '2031-01-15',
+    faceValue: 1000, cleanPrice: 99, couponRate: 4, commission: 0, couponFrequency: 2, currentMarketPrice: 100, status: 'active',
+  };
+  const closed = { ...backup, status: 'closed', closeDate: '2026-06-15', closePrice: 100 };
+
+  it.each([
+    ['couponRate', '4%'],
+    ['couponRate', undefined],
+    ['couponRate', ''],
+    ['commission', 'US$5'],
+    ['couponFrequency', 'semiannual'],
+    ['currentMarketPrice', 'n/a'],
+    ['accruedInterestPer100', -1],
+    ['accruedInterestPer100', 'n/a'],
+    ['faceValue', true],
+    ['cleanPrice', [99]],
+  ])('rejects %s = %j instead of replacing it with a default', (field, value) => {
+    expect(() => normalizeTradeBackupEntry({ ...backup, [field]: value })).toThrow(field);
+  });
+
+  it.each(['closePrice', 'closeCommission', 'closeAccruedInterestPer100'])('rejects an unreadable %s', (field) => {
+    expect(() => normalizeTradeBackupEntry({ ...closed, [field]: 'n/a' })).toThrow(field);
+  });
+
+  it('still accepts numeric text, a zero coupon and omitted optional fields', () => {
+    const omitted = { commission: undefined, currentMarketPrice: undefined, couponFrequency: undefined };
+    expect(normalizeTradeBackupEntry({ ...backup, ...omitted, couponRate: '4.25', accruedInterestPer100: '' }))
+      .toMatchObject({ couponRate: 4.25, commission: 0, currentMarketPrice: 99, couponFrequency: 2 });
+    expect(normalizeTradeBackupEntry({ ...backup, couponRate: 0 }).couponRate).toBe(0);
+  });
+
+  it('ignores coupon fields on a T-Bill, which has none', () => {
+    const bill = { ...backup, type: 't-bill', maturityDate: '2026-07-15', couponRate: 'n/a', couponFrequency: null, accruedInterestPer100: 'n/a' };
+    expect(normalizeTradeBackupEntry(bill)).toMatchObject({ couponRate: 0, couponFrequency: 0 });
+  });
+});
+
+describe('fields changed in the edit form', () => {
+  const opened = {
+    id: 'a', cusip: '91282ABC1', type: 't-note', side: 'buy', status: 'active', tradeDate: '2026-12-01', maturityDate: '2031-01-15',
+    faceValue: 1000, cleanPrice: 100, couponRate: 4, commission: 0, couponFrequency: 2, currentMarketPrice: 100, priceUpdatedAt: '2026-12-01',
+  };
+
+  it('keeps a price corrected on another device while the form was open', () => {
+    const current = { ...opened, cleanPrice: 99, currentMarketPrice: 99 };
+    const edited = pickEditedFields(opened, { ...opened, commission: '5' });
+    expect(edited).toEqual({ commission: '5' });
+    expect(buildTradePatch(current, applyTradeFormEdit(current, edited))).toEqual({ commission: 5 });
+  });
+
+  it('ignores values typed back to what they were, and never picks fields outside the form', () => {
+    expect(pickEditedFields(opened, { ...opened, cleanPrice: '100', accruedInterestPer100: '', currentMarketPrice: 50 })).toEqual({});
+  });
+
+  it('picks up a cleared accrued interest', () => {
+    expect(pickEditedFields({ ...opened, accruedInterestPer100: 1.2 }, { ...opened, accruedInterestPer100: '' }))
+      .toEqual({ accruedInterestPer100: '' });
+  });
+});
+
+describe('changing the security type in a form', () => {
+  it('restores semiannual coupons after a T-Bill and removes them for one', () => {
+    const bill = { type: 't-bill', couponRate: 0, couponFrequency: 0, cleanPrice: 98 };
+    expect(withTreasuryType(bill, 't-note')).toEqual({ ...bill, type: 't-note', couponFrequency: 2 });
+    expect(withTreasuryType({ ...bill, type: 't-bond', couponFrequency: 2 }, 't-bill')).toEqual(bill);
   });
 });

@@ -20,13 +20,13 @@ import {
 } from 'firebase/firestore';
 import {
   STALE_MARKET_PRICE_DAYS,
-  calculateAccruedInterestPer100,
   calculateDaysBetween,
   calculateForwardDaysBetween,
   calculateHoldToMaturityQuote,
   calculateTradePricePnl,
   formatDateOnly,
   generateAllCoupons,
+  getCurrentAccruedInterestPer100,
   getDirtyPrice,
   getMarketPriceAgeDays,
   getMarketPriceAsOf,
@@ -66,7 +66,9 @@ import {
   markTradeDeleted,
   normalizeTradeBackupEntry,
   partitionTradesByLifecycle,
+  pickEditedFields,
   restoreDeletedTrade,
+  withTreasuryType,
 } from './lib/tradeLifecycle.js';
 import ChartBoundary from './components/ChartBoundary.jsx';
 import MonthlyColumns from './components/MonthlyColumns.jsx';
@@ -761,47 +763,52 @@ export default function App() {
 
   const handleSaveTrade = async (e) => {
     e.preventDefault();
-    if (!isSupportedTreasuryType(formData)) {
-      alert('TIPS 暫未支援，請選擇 T-Bill、T-Note 或 T-Bond。');
-      return;
-    }
-    if (!isValidISODate(formData.tradeDate) || !isValidISODate(formData.maturityDate) || toDateAtMidnight(formData.maturityDate) <= toDateAtMidnight(formData.tradeDate)) {
-      alert('請輸入有效交收日及較後的到期日。');
-      return;
-    }
-    const faceValue = Number(formData.faceValue);
-    const cleanPrice = Number(formData.cleanPrice);
-    const commission = Number(formData.commission || 0);
-    const couponRate = Number(formData.couponRate || 0);
-    const couponFrequency = Number(formData.couponFrequency);
-    if (!Number.isFinite(faceValue) || faceValue <= 0 || !Number.isFinite(cleanPrice) || cleanPrice <= 0 || !Number.isFinite(commission) || commission < 0) {
-      alert('面值及價格必須大於 0，手續費不可為負數。');
-      return;
-    }
-    if (isCouponTreasury(formData) && !isValidAccruedInterestInput(formData.accruedInterestPer100)) {
-      alert('應計利息不可為負數；留空即自動計算。');
-      return;
-    }
-    if (isCouponTreasury(formData) && (!Number.isFinite(couponRate) || couponRate < 0 || couponFrequency !== 2)) {
-      alert('美國國債票息率必須有效，派息頻率必須為每半年一次。');
-      return;
-    }
     const existingTrade = editingTradeId ? trades.find(t => t.id === editingTradeId) : null;
     if (editingTradeId && !existingTrade) {
       alert('這筆交易已不在帳本（可能已在其他裝置移至回收桶），資料沒有變更。');
       return;
     }
+    // An edit writes only what the user changed in the form, on top of the trade as
+    // it is stored now, and it is that combination which has to be valid.
+    const formFields = existingTrade
+      ? pickEditedFields(openedFormsRef.current.trade, formData)
+      : pickFields(formData, TRADE_FORM_FIELDS);
+    const entry = { ...existingTrade, ...formFields };
+    if (!isSupportedTreasuryType(entry)) {
+      alert('TIPS 暫未支援，請選擇 T-Bill、T-Note 或 T-Bond。');
+      return;
+    }
+    if (!isValidISODate(entry.tradeDate) || !isValidISODate(entry.maturityDate) || toDateAtMidnight(entry.maturityDate) <= toDateAtMidnight(entry.tradeDate)) {
+      alert('請輸入有效交收日及較後的到期日。');
+      return;
+    }
+    const faceValue = Number(entry.faceValue);
+    const cleanPrice = Number(entry.cleanPrice);
+    const commission = Number(entry.commission || 0);
+    const couponRate = Number(entry.couponRate || 0);
+    const couponFrequency = Number(entry.couponFrequency);
+    if (!Number.isFinite(faceValue) || faceValue <= 0 || !Number.isFinite(cleanPrice) || cleanPrice <= 0 || !Number.isFinite(commission) || commission < 0) {
+      alert('面值及價格必須大於 0，手續費不可為負數。');
+      return;
+    }
+    if (isCouponTreasury(entry) && !isValidAccruedInterestInput(entry.accruedInterestPer100)) {
+      alert('應計利息不可為負數；留空即自動計算。');
+      return;
+    }
+    if (isCouponTreasury(entry) && (!Number.isFinite(couponRate) || couponRate < 0 || couponFrequency !== 2)) {
+      alert('美國國債票息率必須有效，派息頻率必須為每半年一次。');
+      return;
+    }
     if (
       existingTrade?.status === 'closed'
-      && (formData.tradeDate > existingTrade.closeDate || formData.maturityDate < existingTrade.closeDate)
+      && (entry.tradeDate > existingTrade.closeDate || entry.maturityDate < existingTrade.closeDate)
     ) {
       alert(`平倉交收日（${existingTrade.closeDate}）必須介乎開倉交收日與到期日之間，請調整日期。`);
       return;
     }
-    // Only the form's own fields change, plus a market price still copied from the
-    // purchase quote; other prices and close terms stay as stored so a stale form cannot overwrite newer values.
-    const formFields = pickFields(formData, TRADE_FORM_FIELDS);
-    const saveLabel = `儲存交易（${formFields.cusip}）`;
+    // Besides the edited fields, a market price still copied from the purchase quote
+    // follows it; other prices and close terms stay as stored.
+    const saveLabel = `儲存交易（${entry.cusip}）`;
     const saved = existingTrade
       ? await submitOnce('dialog', () => updateTradeInDB(existingTrade, applyTradeFormEdit(existingTrade, formFields)), saveLabel)
       : await submitOnce('dialog', () => {
@@ -1242,7 +1249,7 @@ export default function App() {
               </div>
               <div>
                 <label htmlFor="ytm-type" className="field-label">債券類型</label>
-                <select id="ytm-type" value={ytmForm.type} onChange={(e) => setYtmForm(prev => ({ ...prev, type: e.target.value, accruedInterestPer100: e.target.value === 't-bill' ? '' : prev.accruedInterestPer100 }))}>
+                <select id="ytm-type" value={ytmForm.type} onChange={(e) => setYtmForm(prev => ({ ...withTreasuryType(prev, e.target.value), accruedInterestPer100: e.target.value === 't-bill' ? '' : prev.accruedInterestPer100 }))}>
                   <option value="t-bill">短期國庫券（T-Bill）</option>
                   <option value="t-note">中期國庫券（T-Note）</option>
                   <option value="t-bond">長期國庫券（T-Bond）</option>
@@ -1408,7 +1415,7 @@ export default function App() {
                   const canAdoptFredPrice = fredEstimateIsCurrent && !isUnsupported
                     && (!priceAsOf || trade.fredEstimatedAt > priceAsOf)
                     && Math.abs(fredEstimatedPrice - marketPrice) >= 0.0005;
-                  const accruedInterestPer100 = calculateAccruedInterestPer100(trade, todayObj);
+                  const accruedInterestPer100 = getCurrentAccruedInterestPer100(trade, todayObj);
                   const dirtyPrice = getDirtyPrice(marketPrice, accruedInterestPer100) || marketPrice;
                   const closePrice = toFiniteNumber(trade.closePrice, marketPrice);
                   return (
@@ -1517,7 +1524,7 @@ export default function App() {
                     </div>
                     <div>
                       <label htmlFor="trade-type" className="field-label">債券類型</label>
-                      <select id="trade-type" required name="type" value={formData.type} onChange={(e)=>setFormData({...formData, type: e.target.value, couponRate: e.target.value==='t-bill'?0:formData.couponRate, couponFrequency: e.target.value==='t-bill'?0:2})}><option value="t-bill">短期國庫券（T-Bill）</option><option value="t-note">中期國庫券（T-Note）</option><option value="t-bond">長期國庫券（T-Bond）</option><option value="tips" disabled>通脹保值國債（TIPS，暫未支援）</option></select>
+                      <select id="trade-type" required name="type" value={formData.type} onChange={(e)=>setFormData({...withTreasuryType(formData, e.target.value), couponRate: e.target.value==='t-bill'?0:formData.couponRate})}><option value="t-bill">短期國庫券（T-Bill）</option><option value="t-note">中期國庫券（T-Note）</option><option value="t-bond">長期國庫券（T-Bond）</option><option value="tips" disabled>通脹保值國債（TIPS，暫未支援）</option></select>
                     </div>
                     <div>
                       <label htmlFor="trade-side" className="field-label">交易方向</label>

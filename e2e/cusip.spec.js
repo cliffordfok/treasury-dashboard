@@ -107,3 +107,19 @@ test('fills a CUSIP typed just as the securities list arrives', async ({ page })
   await expect(page.locator('#ytm-type')).toHaveValue('t-bill');
   await expect(page.locator('#ytm-maturity-date')).toHaveValue(KNOWN_BILL.maturityDate);
 });
+
+test('prices a T-Note after a T-Bill CUSIP was entered in the calculator', async ({ page }) => {
+  await openApp(page);
+  await signIn(page, uniqueUid());
+  await page.getByRole('tab', { name: /到期收益率試算/ }).click();
+  await page.locator('#ytm-cusip').fill(KNOWN_BILL.cusip);
+  await expect(page.locator('#ytm-type')).toHaveValue('t-bill');
+
+  await page.locator('#ytm-type').selectOption('t-note');
+  await page.locator('#ytm-coupon-rate').fill('4');
+  await page.locator('#ytm-clean-price').fill('100');
+  await expect(page.locator('.quote-hero-value')).toHaveText(/^\d+\.\d{3}%$/);
+  await expect(page.locator('.quote-list > div', { hasText: '估算票息收入' }).locator('dd')).not.toHaveText('$0.00');
+  await page.getByRole('button', { name: /加入債券帳本/ }).click();
+  await expect(tradeRow(page, KNOWN_BILL.cusip)).toContainText('中期國庫券');
+});

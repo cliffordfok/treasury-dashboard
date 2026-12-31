@@ -108,3 +108,31 @@ describe('closes awaiting settlement', () => {
     });
   });
 });
+
+describe('purchases awaiting settlement', () => {
+  // The coupon paid on settlement day belongs to the seller.
+  const note = {
+    id: 'note', type: 't-note', side: 'buy', status: 'active', tradeDate: '2026-12-31', maturityDate: '2030-12-31',
+    faceValue: 10000, cleanPrice: 100, currentMarketPrice: 100, couponRate: 4, couponFrequency: 2, commission: 0,
+  };
+  const metricsOn = (trade, valuationDate) => calculatePortfolioMetrics({ activeTrades: [trade], valuationDate });
+
+  it.each(['buy', 'sell'])('shows no profit before a %s settles while the price is unchanged', (side) => {
+    for (const valuationDate of ['2026-12-28', '2026-12-30', '2026-12-31']) {
+      expect(metricsOn({ ...note, side }, valuationDate).totalUnrealizedPnL).toBeCloseTo(0, 10);
+    }
+  });
+
+  it('counts only the price move and values the bond with the interest due at settlement', () => {
+    const midPeriod = { ...note, tradeDate: '2026-10-13', currentMarketPrice: 100.5, accruedInterestPer100: 1.15, commission: 3 };
+    const metrics = metricsOn(midPeriod, '2026-10-09');
+    expect(metrics.totalUnrealizedPnL).toBeCloseTo(47, 10);
+    expect(metrics.totalAccruedInterest).toBeCloseTo(115, 10);
+    expect(metrics.totalFullMarketValue).toBeCloseTo(10165, 10);
+  });
+
+  it('accrues from the valuation date once settled', () => {
+    // 1 of 181 days into the period: 10,000 x 2% / 181.
+    expect(metricsOn(note, '2027-01-01').totalUnrealizedPnL).toBeCloseTo(200 / 181, 10);
+  });
+});

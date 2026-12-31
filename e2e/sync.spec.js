@@ -60,6 +60,19 @@ test('keeps a field changed on another device when this device saves a price', a
     .toMatchObject({ currentMarketPrice: 101.25, cusip: 'OTHER-DEVICE' });
 });
 
+test('keeps a field changed on another device while the edit form is open', async ({ page }) => {
+  const { uid } = await setupLedger(page);
+  await page.getByRole('tab', { name: /債券帳本/ }).click();
+  await tradeRow(page, '91282NOTE').getByRole('button', { name: '編輯交易' }).click();
+  await patchStoredTrade(uid, 'note-fresh', 'cusip', 'OTHER-DEVICE');
+  await expect(tradeRow(page, 'OTHER-DEVICE')).toHaveCount(1);
+
+  await page.locator('#trade-commission').fill('12');
+  await page.getByRole('button', { name: '儲存交易' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect.poll(() => readStoredTrade(uid, 'note-fresh')).toMatchObject({ commission: '12', cusip: 'OTHER-DEVICE' });
+});
+
 test('clears the cached ledger from the device on sign-out', async ({ page }) => {
   await setupLedger(page);
   await expect.poll(() => hasFirestoreCache(page)).toBe(true);

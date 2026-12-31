@@ -176,6 +176,15 @@ export const getCloseAccruedInterestPer100 = (trade) => {
     ?? calculateAccruedInterestPer100(trade, trade.closeDate);
 };
 
+// Accrued interest in a position's current full price. Until a purchase settles
+// it is the amount payable at settlement; using today's would book a false gain
+// or loss, close to a whole coupon when a payment date falls in between.
+export const getCurrentAccruedInterestPer100 = (trade, valuationDate) => (
+  calculateForwardDaysBetween(valuationDate, trade?.tradeDate) > 0
+    ? getPurchaseAccruedInterestPer100(trade)
+    : calculateAccruedInterestPer100(trade, valuationDate)
+);
+
 export const getQuotedAccruedInterestPer100 = (trade, settlementDate) => {
   if (!isCouponTreasury(trade)) return 0;
   return getStoredAccruedInterest(trade.accruedInterestPer100)
@@ -538,7 +547,7 @@ export const calculateActiveUnrealizedPnl = (trade, valuationDate) => {
   const purchaseDirtyPrice = getPurchaseDirtyPrice(trade);
   const currentDirtyPrice = getDirtyPrice(
     toFiniteNumber(trade.currentMarketPrice, trade.cleanPrice),
-    calculateAccruedInterestPer100(trade, valuationDate),
+    getCurrentAccruedInterestPer100(trade, valuationDate),
   );
   if (purchaseDirtyPrice == null || currentDirtyPrice == null) return null;
   return (((currentDirtyPrice - purchaseDirtyPrice) * toFiniteNumber(trade.faceValue)) / 100)

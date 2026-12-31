@@ -1,10 +1,10 @@
 import {
-  calculateAccruedInterestPer100,
   calculateActiveUnrealizedPnl,
   calculateClosedTradePricePnl,
   calculateForwardDaysBetween,
   calculateMaturedTradePricePnl,
   generateAllCoupons,
+  getCurrentAccruedInterestPer100,
   getDirtyPrice,
   getTradeYTM,
   isClosePending,
@@ -65,7 +65,7 @@ export const calculatePortfolioMetrics = ({
     if (!Number.isFinite(cleanPrice) || cleanPrice <= 0) return;
     const faceValue = Number(trade.faceValue) || 0;
     const sign = getPositionSign(trade);
-    const accruedInterestPer100 = calculateAccruedInterestPer100(trade, valuationDate);
+    const accruedInterestPer100 = getCurrentAccruedInterestPer100(trade, valuationDate);
 
     totalMarketValue += ((cleanPrice * faceValue) / 100) * sign;
     totalAccruedInterest += ((accruedInterestPer100 * faceValue) / 100) * sign;

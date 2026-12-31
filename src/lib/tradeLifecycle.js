@@ -66,6 +66,18 @@ export const TRADE_FORM_FIELDS = [
   'couponRate', 'commission', 'couponFrequency', 'accruedInterestPer100',
 ];
 
+// Form fields the user changed since the form was opened. Inputs hold text, so
+// 100 and '100' are the same value. Saving only these keeps an edit that arrived
+// from another device while the form was open.
+export const pickEditedFields = (openedForm, form) => Object.fromEntries(
+  TRADE_FORM_FIELDS
+    .filter((field) => field in form && String(form[field] ?? '') !== String(openedForm[field] ?? ''))
+    .map((field) => [field, form[field]]),
+);
+
+// The payment frequency follows the security type: none for a T-Bill, otherwise semiannual.
+export const withTreasuryType = (form, type) => ({ ...form, type, couponFrequency: type === 't-bill' ? 0 : 2 });
+
 // Applies the edit form to a stored trade. Until the user or FRED reprices a
 // position its market price is just a copy of the purchase quote, so correcting
 // the purchase price or date must correct that copy too.
@@ -111,6 +123,31 @@ export const partitionTradesByLifecycle = (trades, valuationDate) => {
   }, { active: [], matured: [], closed: [] });
 };
 
+// Normalizing replaces unreadable numbers with defaults, which would import a 4%
+// note as a 0% one without a word. Check the raw values first; only fields that
+// have a safe default may be left out.
+const assertReadableNumbers = (rawTrade) => {
+  const fields = ['faceValue', 'cleanPrice', 'commission', 'currentMarketPrice'];
+  const hasCoupon = rawTrade.type !== 't-bill';
+  if (hasCoupon) fields.push('couponRate', 'couponFrequency', 'accruedInterestPer100');
+  if (rawTrade.status === 'closed') {
+    fields.push('closePrice', 'closeCommission');
+    if (hasCoupon) fields.push('closeAccruedInterestPer100');
+  }
+  for (const field of fields) {
+    if (!hasOwnValue(rawTrade, field)) continue;
+    const value = rawTrade[field];
+    if (!['number', 'string'].includes(typeof value) || !Number.isFinite(Number(value))) {
+      throw new Error(`數值無效（${field}）`);
+    }
+  }
+  if (!hasCoupon) return;
+  if (!hasOwnValue(rawTrade, 'couponRate')) throw new Error('缺少票息率（couponRate）');
+  for (const field of ['accruedInterestPer100', 'closeAccruedInterestPer100']) {
+    if (fields.includes(field) && Number(rawTrade[field] ?? 0) < 0) throw new Error(`應計利息不可為負數（${field}）`);
+  }
+};
+
 export const normalizeTradeBackupEntry = (rawTrade) => {
   if (!rawTrade || typeof rawTrade !== 'object' || Array.isArray(rawTrade)) {
     throw new Error('格式不是物件');
@@ -132,6 +169,7 @@ export const normalizeTradeBackupEntry = (rawTrade) => {
   if (!VALID_TRADE_TYPES.has(trade.type)) throw new Error('債券類型（type）無效');
   if (!VALID_TRADE_SIDES.has(trade.side)) throw new Error('交易方向（side）無效');
   if (!VALID_TRADE_STATUSES.has(rawTrade.status)) throw new Error('狀態（status）無效');
+  assertReadableNumbers(rawTrade);
   if (!trade.cusip || trade.cusip.length > 120) throw new Error('CUSIP／名稱無效');
   if (!isValidISODate(trade.tradeDate) || !isValidISODate(trade.maturityDate)) {
     throw new Error('日期格式或日期值無效');
